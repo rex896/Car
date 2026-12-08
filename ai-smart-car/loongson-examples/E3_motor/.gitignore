@@ -1,0 +1,9 @@
+/E03_01_drv8701e_double_motor_control_demo/out/*
+!/E03_01_drv8701e_double_motor_control_demo/out/本文件夹作用.txt
+*.o
+*.d
+*.tmp
+.env
+.env.*
+*.pem
+*.key

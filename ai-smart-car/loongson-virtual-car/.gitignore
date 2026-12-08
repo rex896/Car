@@ -1,0 +1,6 @@
+/project/out/*
+!/project/out/本文件夹作用.txt
+/build/
+/build-*/
+*.o
+*.d

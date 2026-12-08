@@ -1,0 +1,3 @@
+/home/rex/loongson-examples/E2_encoder/E02_02_encoder_quad_demo/out/CMakeFiles/E02_02_encoder_quad_demo.dir
+/home/rex/loongson-examples/E2_encoder/E02_02_encoder_quad_demo/out/CMakeFiles/edit_cache.dir
+/home/rex/loongson-examples/E2_encoder/E02_02_encoder_quad_demo/out/CMakeFiles/rebuild_cache.dir

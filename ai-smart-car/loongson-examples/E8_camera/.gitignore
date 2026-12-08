@@ -1,0 +1,4 @@
+/E08_03_uvc_ips200_display_demo/out/*
+!/E08_03_uvc_ips200_display_demo/out/本文件夹作用.txt
+*.o
+*.d
