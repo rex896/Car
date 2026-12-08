@@ -42,15 +42,20 @@ void vision_make_binary(const cv::Mat& frame, cv::Mat& gray, cv::Mat& binary,
         cv::resize(gray, gray, cv::Size(out_w, out_h), 0, 0, cv::INTER_AREA);
     }
 
-    // 3) 灰度模糊：赛道偏黑时噪点多，先抹平再二值，边更稳
+    // 3) 模糊 + 二值
+    vision_binarize(gray, binary);
+}
+
+/*
+ * ========== vision_binarize ==========
+ * 对已对齐尺寸的灰度做模糊和自适应阈值（会改 gray）。
+ */
+void vision_binarize(cv::Mat& gray, cv::Mat& binary)
+{
 #if CAR_GRAY_BLUR_KSIZE >= 3
     cv::GaussianBlur(gray, gray,
                      cv::Size(CAR_GRAY_BLUR_KSIZE, CAR_GRAY_BLUR_KSIZE), 0);
 #endif
-
-    // 4) 局部自适应阈值 → 像素只有 0 或 1（不是 255）
-    //    dst = (src > 邻域均值 - C) ? 1 : 0
-    //    C 越大越容易判白；赛道发黑先试 5~12
     cv::adaptiveThreshold(gray, binary, 1,
                           cv::ADAPTIVE_THRESH_MEAN_C, cv::THRESH_BINARY,
                           CAR_THRESH_BLOCK, CAR_THRESH_C);

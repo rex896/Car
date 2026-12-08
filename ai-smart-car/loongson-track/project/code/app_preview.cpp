@@ -3,14 +3,13 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
-#include <fcntl.h>
-#include <unistd.h>
 
 #include "car_config.h"
 #include "drive.hpp"
 #include "steer.hpp"
 #include "track.hpp"
 #include "vision.hpp"
+#include "yellow_fill.hpp"
 #include "zf_common_font.hpp"
 
 namespace
@@ -53,136 +52,123 @@ void show_to_ips(zf_device_ips200& display, const cv::Mat& canvas, cv::Mat& rota
 
 /*
  * ========== app_run_track_preview ==========
- * 阶段2：搜边仍用 160x120；显示时放大铺到 IPS，并按安装方向旋转。
- * 无实车也可先把显示逻辑写好，上板再看旋转角度是否要改 CAR_DISPLAY_ROTATION。
+ * 取图 → 黄填 → 搜边（开机自动学宽）→ 舵机/电机 → 刷屏
  */
 int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
 {
     const int rotation = CAR_DISPLAY_ROTATION;
     const int status_height = CAR_STATUS_HEIGHT;
 
-    // 90/270 时宽高对调，先按“逻辑画布”算，最后再旋转到物理屏
     const bool quarter_turn = (rotation == 90 || rotation == 270);
     const int canvas_width = quarter_turn ? display.get_height() : display.get_width();
     const int canvas_height = quarter_turn ? display.get_width() : display.get_height();
 
-    // 等比放大：尽量铺满，底部留 status_height 给文字
     const double scale = std::min(
         static_cast<double>(canvas_width) / CAR_IMG_W,
         static_cast<double>(canvas_height - status_height) / CAR_IMG_H);
     const cv::Size draw_size(static_cast<int>(CAR_IMG_W * scale),
                              static_cast<int>(CAR_IMG_H * scale));
-    // 图像居中；状态栏画在图像下沿
     const cv::Rect image_area((canvas_width - draw_size.width) / 2,
                               (canvas_height - status_height - draw_size.height) / 2,
                               draw_size.width, draw_size.height);
 
-    cv::Mat canvas(canvas_height, canvas_width, CV_16UC1);       // 全屏画布
-    cv::Mat preview(CAR_IMG_H, CAR_IMG_W, CV_16UC1);            // 160x120 带边线图
-    cv::Mat status_mask(status_height, canvas_width, CV_8UC1);  // 画字用的掩码
-    cv::Mat rotated;                                           // 旋转缓冲
-    cv::Mat gray;
+    cv::Mat canvas(canvas_height, canvas_width, CV_16UC1);
+    cv::Mat preview(CAR_IMG_H, CAR_IMG_W, CV_16UC1);
+    cv::Mat status_mask(status_height, canvas_width, CV_8UC1);
+    cv::Mat rotated;
+    cv::Mat preview_gray;
+    cv::Mat track_gray;
     cv::Mat binary;
+    cv::Mat roadside;
+    YellowFill yellow_fill;
     TrackRow rows[CAR_IMG_H];
-    TrackWidth widths[CAR_IMG_H] = {};
+    TrackWidth widths[CAR_IMG_H] = {};  // 跨帧保留学宽
 
-    // KEY1：按住学宽；按下沿清空 widths 以便重学
-    const int key1_fd = open(CAR_KEY1_PATH, O_RDONLY | O_CLOEXEC);
-    bool key1_prev_pressed = true;   // 上电当按下，先松手再认
-    bool key1_stable_pressed = true;
-    int key1_samples = 0;
-    if (key1_fd < 0)
-    {
-        std::fputs("打开 KEY1 失败：将无法按键学宽。\n", stderr);
-    }
-
-    // 阶段3/4：舵机 + 电机（失败则只预览；电机需 KEY2 才会跑）
     Steer steer;
     Drive drive;
     const bool steer_on = steer.start();
     const bool drive_on = drive.start(CAR_SPEED_TARGET_DEFAULT, 0);
 
-    std::printf("循迹：旋转 %d 放大 %.1fx；舵机 %s；电机 %s；KEY1 按住学宽，KEY2 启停。\n",
+    std::printf("循迹：旋转 %d 放大 %.1fx；舵机 %s；电机 %s；黄填 %s。\n",
                 rotation, scale,
                 steer_on ? "开" : "关",
-                drive_on ? "开" : "关");
+                drive_on ? "开" : "关",
+                CAR_YELLOW_FILL ? "开" : "关");
+    std::puts("学宽：开机后摆正直道，看 C: 上涨后再按 KEY2 起步。");
 
-    canvas.setTo(RGB565_BLACK);  // 开环清一次黑底；循环里只改图像区和状态栏
+    canvas.setTo(RGB565_BLACK);
 
     while (camera.wait_image_refresh() == 0)
     {
-        // ----- KEY1：松开=1 按下=0；消抖后按住=学宽 -----
-        bool allow_learn = false;
-        if (key1_fd >= 0)
-        {
-            std::uint8_t level = 255;
-            if (read(key1_fd, &level, sizeof(level)) >= 0 && level <= 1)
-            {
-                const bool pressed = (level == 0);
-                if (pressed != key1_prev_pressed)
-                {
-                    key1_prev_pressed = pressed;
-                    key1_samples = 0;
-                }
-                if (key1_samples < 3)
-                {
-                    ++key1_samples;
-                }
-                if (key1_samples == 3)
-                {
-                    // 刚按下：清空旧学宽，重新标定
-                    if (pressed && !key1_stable_pressed)
-                    {
-                        std::fill_n(widths, CAR_IMG_H, TrackWidth{});
-                        std::puts("KEY1：清空赛宽，开始学习…");
-                        std::fflush(stdout);
-                    }
-                    key1_stable_pressed = pressed;
-                }
-                allow_learn = key1_stable_pressed && pressed;
-            }
-        }
-
         const cv::Mat frame = camera.get_frame_mjpg();
 
-        vision_make_binary(frame, gray, binary, CAR_IMG_W, CAR_IMG_H);
+        yellow_fill.process(frame, preview_gray, track_gray, roadside,
+                            CAR_IMG_W, CAR_IMG_H);
+        vision_binarize(track_gray, binary);
 
+        // allow_learn=true：直道时自动学宽（不依赖 KEY1）
         const TrackResult track = find_track(
-            gray.ptr<std::uint8_t>(),
+            track_gray.ptr<std::uint8_t>(),
             binary.ptr<std::uint8_t>(),
             CAR_IMG_W, CAR_IMG_H,
             rows, widths,
-            nullptr,
-            allow_learn);
+            roadside.empty() ? nullptr : roadside.ptr<std::uint8_t>(),
+            true);
 
-        // 先舵后电机：差速要用 turn_ratio
         steer.update(track);
-        drive.update(steer.turn_ratio());  // 启停只靠 KEY2，丢线不停电机
+        drive.update(steer.turn_ratio());
 
-        // 小图上画边线（坐标系仍是 160x120）
-        vision_fill_gray_preview(gray.ptr<std::uint8_t>(),
+        vision_fill_gray_preview(preview_gray.ptr<std::uint8_t>(),
                                  preview.ptr<std::uint16_t>(),
                                  CAR_IMG_W, CAR_IMG_H);
+        // 停车对准时，在预览图下半部分标出摄像头画面中心。
+        if (!drive.moving())
+        {
+            const int center_x = CAR_IMG_W / 2;
+            for (int y = CAR_IMG_H / 2; y < CAR_IMG_H; y += 8)
+            {
+                cv::line(preview,
+                         cv::Point(center_x, y),
+                         cv::Point(center_x, std::min(y + 3, CAR_IMG_H - 1)),
+                         cv::Scalar(RGB565_YELLOW), 1, cv::LINE_8);
+            }
+        }
         vision_draw_track(preview.ptr<std::uint16_t>(),
                           CAR_IMG_W, CAR_IMG_H, rows);
 
-        // 只重画图像区（四周黑边开环时清一次即可）
         cv::resize(preview, canvas(image_area), draw_size, 0, 0, cv::INTER_NEAREST);
 
         char status[64];
-        // R=有效行 C=已学宽 Si=半宽补；LRN=按住 KEY1 学宽中
+        // C=已学宽行数；Si=半宽补行；未学够时显示 LRN
+        const bool learning = track.learned_rows < CAR_MIN_PATH_ROWS;
         std::snprintf(status, sizeof(status), "R:%d C:%d Si:%d %s %s",
                       track.valid_rows, track.learned_rows, track.single_rows,
-                      allow_learn ? "LRN" : (track.valid ? "OK" : "NO"),
+                      learning ? "LRN" : (track.valid ? "OK" : "NO"),
                       drive.moving() ? "RUN" : "STP");
 
-        // 状态字隔 N 帧才 putText；中间帧保留上次字（canvas 状态栏没被清掉）
         static int status_div = 0;
         if (status_div == 0)
         {
             const int status_y = image_area.br().y;
             canvas.rowRange(status_y, status_y + status_height).setTo(RGB565_BLACK);
-            draw_status(canvas, status_mask, status_y, image_area.x + 4, status);
+            // 停车时显示对准数据，起步后继续使用原状态栏。
+            char align_status[48];
+            const char* screen_status = status;
+            if (!drive.moving())
+            {
+                if (track.valid)
+                {
+                    std::snprintf(align_status, sizeof(align_status), "E:%+.1f S:%d C:%d",
+                                  track.error_px, steer.angle(), track.learned_rows);
+                }
+                else
+                {
+                    std::snprintf(align_status, sizeof(align_status), "E:-- S:%d C:%d",
+                                  steer.angle(), track.learned_rows);
+                }
+                screen_status = align_status;
+            }
+            draw_status(canvas, status_mask, status_y, image_area.x + 4, screen_status);
         }
         if (++status_div >= CAR_STATUS_EVERY_N)
         {
@@ -200,12 +186,8 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
         }
     }
 
-    drive.stop();  // 先停车
-    steer.stop();  // 再回中舵机
-    if (key1_fd >= 0)
-    {
-        close(key1_fd);
-    }
+    drive.stop();
+    steer.stop();
     canvas.setTo(RGB565_BLACK);
     draw_status(canvas, status_mask, image_area.br().y, image_area.x + 4, "CAMERA LOST");
     show_to_ips(display, canvas, rotated, rotation);

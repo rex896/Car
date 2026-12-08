@@ -15,6 +15,19 @@
 #define CAR_THRESH_C              8     // 越大越容易变白
 #define CAR_GRAY_BLUR_KSIZE       3     // 灰度模糊核 3/5；0=关
 
+// ----- 黄框填蓝底（1=开，0=整模块跳过）-----
+#define CAR_YELLOW_FILL           1
+// HSV 抄旧车；现场偏色再调
+#define CAR_HSV_BLUE_H_MIN        82
+#define CAR_HSV_BLUE_H_MAX        135
+#define CAR_HSV_BLUE_S_MIN        35
+#define CAR_HSV_BLUE_V_MIN        25
+#define CAR_HSV_BLUE_SAMPLE_S_MIN 90    // 取亮度时要求更“蓝”
+#define CAR_HSV_YELLOW_H_MIN      16
+#define CAR_HSV_YELLOW_H_MAX      40
+#define CAR_HSV_YELLOW_S_MIN      100
+#define CAR_HSV_YELLOW_V_MIN      70
+
 // ----- 车载屏显示（只影响 IPS，不改搜边坐标系）-----
 #define CAR_DISPLAY_ROTATION      180     // 0/90/180/270；先改 0 测帧率，看着倒再改回 180
 #define CAR_STATUS_HEIGHT         24    // 画面下方状态栏高度（屏幕像素）
@@ -36,5 +49,5 @@
 #define CAR_ENCODER_RIGHT_SIGN    (-1)
 #define CAR_FRAME_TIMEOUT_MS      300
 
-#define CAR_KEY1_PATH             "/dev/zf_gpio_key_1"  // 按住学宽；按下沿清空重学
 #define CAR_KEY2_PATH             "/dev/zf_gpio_key_2"  // 电机启停
+// 学宽：开机后直道自动学（不依赖 KEY1）

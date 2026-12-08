@@ -13,7 +13,7 @@ namespace
 {
 constexpr int sample_width = 4;                 // 算灰度差时左右各看几个点
 constexpr int min_contrast = 20 * sample_width; // 灰度差小于此值不认边
-constexpr int search_margin = 6;                // 跟着上一边走时的搜索半宽
+constexpr int search_margin = 8;                // 跟着上一边走时的搜索半宽
 constexpr int frame_margin = 8;                 // 左右边框不采（防屏幕框）
 constexpr int max_search_gap = 6;               // 丢边后搜索窗最多放宽几行
 // ----- 学宽（对齐旧车）-----

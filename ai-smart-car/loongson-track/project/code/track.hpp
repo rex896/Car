@@ -30,8 +30,8 @@ struct TrackWidth
     int stable_frames = 0;  // 连续稳定帧数
 };
 
-// allow_learn：true 时才在直道上更新学宽（由 KEY1 按住打开）
+// allow_learn：true 时在直道上更新学宽（预览里开机默认 true）
 TrackResult find_track(const std::uint8_t* gray, std::uint8_t* binary,
                        int width, int height, TrackRow* rows, TrackWidth* widths,
                        const std::uint8_t* roadside = nullptr,
-                       bool allow_learn = false);
+                       bool allow_learn = true);
