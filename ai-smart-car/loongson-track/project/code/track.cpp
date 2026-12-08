@@ -1,167 +1,399 @@
 #include "track.hpp"
 
-#include <algorithm>  // std::fill_n：连续填充数组
+#include <algorithm>
+#include <cstdlib>
 
 /*
- * ========== 模块：find_right_on_row ==========
- * 作用：在第 y 行右半边，从右往左找白道右外沿。
- * 一行示意：黑底 | 白道 | 黑底
- *                      ^ 找这里（左白右黑）
- * 返回：右边线的 x；找不到返回 -1
+ * track.cpp —— 核心循迹 + 学宽/半宽补线
+ * 流程：滤波 → 爬边 → 直道学宽 → 双边或单边半宽中线 → error_px
+ * 尚未加：蓝底、弯道前瞻增益
  */
-static int find_right_on_row(const std::uint8_t* binary, int width, int y)
-{
-    const std::uint8_t* line = binary + y * width;  // 第 y 行首地址
-    const int mid = width / 2;                      // 只扫右半边，少被左边干扰
-    const int right_limit = width - 8;              // 躲开屏幕最右 8 像素边框
 
-    // 从右往左扫：路径上像“先黑后进白”，判定看的是左白右黑
-    for (int x = right_limit; x > mid; --x)
+namespace
+{
+constexpr int sample_width = 4;                 // 算灰度差时左右各看几个点
+constexpr int min_contrast = 20 * sample_width; // 灰度差小于此值不认边
+constexpr int search_margin = 6;                // 跟着上一边走时的搜索半宽
+constexpr int frame_margin = 8;                 // 左右边框不采（防屏幕框）
+constexpr int max_search_gap = 6;               // 丢边后搜索窗最多放宽几行
+// ----- 学宽（对齐旧车）-----
+constexpr int learning_frames = 3;              // 连续稳定几帧才写入 learned
+constexpr int learning_width_tolerance = 4;     // 同行跨帧宽度容差（像素）
+constexpr int learning_center_limit = 18;       // 标定时中线离画面中心不超过此值
+constexpr int learning_center_span = 8;         // 前瞻带内中线左右摆动不超过此值
+constexpr int learning_min_rows = 20;           // 至少这么多双边行才算“够直可学”
+
+// 像素坐标；x/y 为 -1 表示无效
+struct Point
+{
+    int x = -1;
+    int y = -1;
+};
+
+// 本行允许搜索的 x 区间
+struct EdgeWindow
+{
+    int first;  // 左边界（含）
+    int last;   // 右边界（含）
+
+    // 把窗口收窄到 center±radius
+    void narrow(int center, int radius)
     {
-        // line[x-1] 白、line[x] 黑 → 从左往右是白→黑，即右边线
-        if (line[x - 1] != 0 && line[x] == 0)
+        first = std::max(first, center - radius);  // 左端不能小于 center-radius
+        last = std::min(last, center + radius);      // 右端不能大于 center+radius
+    }
+
+    // x 是否落在窗口内
+    bool contains(int x) const
+    {
+        return x >= first && x <= last;
+    }
+};
+
+/*
+ * 决定本行在哪些 x 里找边：
+ * 有上一边 → 在附近窄窗（丢几行就略放宽）；没有 → 右半找右 / 左半找左
+ */
+EdgeWindow search_window_at_row(int width, int row, int outward, Point last_edge)
+{
+    EdgeWindow window{frame_margin, width - frame_margin};  // 先去掉左右边框
+    if (last_edge.x >= 0)
+    {
+        const int gap = std::min(last_edge.y - row, max_search_gap);  // 与上一边隔了几行
+        window.narrow(last_edge.x, search_margin + gap);              // 在上一边附近搜
+    }
+    else if (outward < 0)
+    {
+        window.last = width / 2;   // 尚无上一边：左边只看左半
+    }
+    else
+    {
+        window.first = width / 2;  // 尚无上一边：右边只看右半
+    }
+    return window;
+}
+
+// 边界左右灰度差；越大越像真边
+int edge_contrast(const std::uint8_t* line, int width, int x, int outward)
+{
+    if (x < sample_width || x > width - sample_width)  // 太靠边采不够点
+    {
+        return 0;
+    }
+    int contrast = 0;  // 累加左右灰度差
+    for (int i = 0; i < sample_width; ++i)
+    {
+        contrast += line[x - 1 - i] - line[x + i];  // 左侧点减右侧点
+    }
+    return outward * contrast;  // 统一左右边符号
+}
+
+// 二值图是否黑白交界：右=左白右黑；左=左黑右白
+bool is_transition(const std::uint8_t* line, int x, int outward)
+{
+    return outward < 0 ? (!line[x - 1] && line[x]) : (line[x - 1] && !line[x]);
+}
+
+// 在一行 window 内找对比度最大的交界，作为爬边起点
+Point find_seed(const std::uint8_t* gray, const std::uint8_t* binary,
+                int width, int y, int outward, const EdgeWindow& window)
+{
+    const auto* line = binary + y * width;      // 本行二值
+    const auto* gray_line = gray + y * width;   // 本行灰度
+    Point seed;                                 // 默认无效
+    int best = min_contrast;                    // 必须超过门槛才更新
+    for (int x = window.first; x <= window.last; ++x)
+    {
+        if (!is_transition(line, x, outward))   // 不是交界就跳过
         {
-            return x - 1;  // 记白点这一侧的 x
+            continue;
+        }
+        const int contrast = edge_contrast(gray_line, width, x, outward);
+        if (contrast > best)                    // 更“像边”的交界
+        {
+            best = contrast;
+            seed = {outward < 0 ? x - 1 : x, y};  // 记黑点侧坐标（与旧工程一致）
         }
     }
-    return -1;  // 本行没找到右边
+    return seed;
+}
+
+// 当前交界是否仍像真边（窗内 + 对比度够）
+bool matches_edge(const std::uint8_t* gray_line, int width, int transition,
+                  int outward, const EdgeWindow& window)
+{
+    if (!window.contains(transition))           // 跑出允许范围
+    {
+        return false;
+    }
+    // 交界及左右各一列，有一个对比度够就行
+    const int c0 = edge_contrast(gray_line, width, transition - 1, outward);
+    const int c1 = edge_contrast(gray_line, width, transition, outward);
+    const int c2 = edge_contrast(gray_line, width, transition + 1, outward);
+    return std::max(c0, std::max(c1, c2)) > min_contrast;
 }
 
 /*
- * ========== 模块：find_left_on_row ==========
- * 作用：在第 y 行左半边，从左往右找白道左外沿。
- * 一行示意：黑底 | 白道 | 黑底
- *                ^ 找这里（左黑右白）
- * 返回：左边线的 x；找不到返回 -1
+ * 八邻域沿轮廓往上爬。
+ * outward=+1 写 rows[].right；-1 写 rows[].left。
+ * TrackRow::*edge 是成员指针，用来选择写 left 还是 right。
  */
-static int find_left_on_row(const std::uint8_t* binary, int width, int y)
+void follow_edge(const std::uint8_t* gray, const std::uint8_t* binary,
+                 int width, int height, int far_row, int outward, int TrackRow::*edge,
+                 TrackRow* rows)
 {
-    const std::uint8_t* line = binary + y * width;  // 第 y 行首地址
-    const int mid = width / 2;                      // 只扫左半边
-    const int left_limit = 8;                       // 躲开屏幕最左 8 像素边框
+    // 绕当前点的 8 个邻居偏移；顺序让“更靠上”的优先
+    const Point neighbors[] = {
+        {0, 1}, {outward, 1}, {outward, 0}, {outward, -1},
+        {0, -1}, {-outward, -1}, {-outward, 0}, {-outward, 1}
+    };
+    Point point;       // 当前黑点
+    Point previous;    // 上一步（防来回抖）
+    Point last_edge;   // 上一行成功写入的边
+    int row = height - 2;  // 从近处往远爬
 
-    // 从左往右扫，找黑→白交界
-    for (int x = left_limit + 1; x < mid; ++x)
+    for (int step = 0; row >= far_row && step < height * 3; ++step)
     {
-        // line[x-1] 黑、line[x] 白 → 左边线
-        if (line[x - 1] == 0 && line[x] != 0)
+        const auto window = search_window_at_row(width, row, outward, last_edge);
+        const int transition = outward < 0 ? point.x + 1 : point.x;  // 交界列
+
+        // 没点，或本行点已不像边 → 重新定点
+        if (point.x < 0 ||
+            (point.y == row &&
+             !matches_edge(gray + row * width, width, transition, outward, window)))
         {
-            return x;  // 记白点这一侧的 x
+            point = find_seed(gray, binary, width, row, outward, window);
+            previous = {};
+            if (point.x < 0)                    // 这行找不到起点
+            {
+                --row;
+                continue;
+            }
         }
+
+        // 点落在本行 → 写入 left/right，准备上一行
+        if (point.y == row)
+        {
+            rows[row].*edge = point.x - outward;  // 写成边线 x
+            last_edge = {outward < 0 ? point.x + 1 : point.x, row};
+            --row;
+        }
+
+        if (point.x < 1 || point.x >= width - 1)  // 贴边无法再扩邻居
+        {
+            point = {};
+            continue;
+        }
+
+        // 在 8 邻域找：黑点旁是白点，且 y 更小（更靠画面上方）
+        Point best{-1, height};
+        for (int i = 0; i < 8; ++i)
+        {
+            const Point black{point.x + neighbors[i].x, point.y + neighbors[i].y};
+            const Point white{point.x + neighbors[(i + 1) % 8].x,
+                              point.y + neighbors[(i + 1) % 8].y};
+            if (black.y > point.y || black.y < far_row)  // 不往下、不超出远界
+            {
+                continue;
+            }
+            if (black.x == previous.x && black.y == previous.y)  // 别退回上一步
+            {
+                continue;
+            }
+            if (!binary[black.y * width + black.x] &&             // 黑
+                binary[white.y * width + white.x] &&               // 旁白
+                black.y < best.y)                                 // 更靠上
+            {
+                best = black;
+            }
+        }
+        previous = point;
+        point = best;  // 可能无效，下轮会重新 find_seed
     }
-    return -1;  // 本行没找到左边
+}
+
+// 左右都有，且宽度够一点点
+bool has_pair(const TrackRow& row)
+{
+    return row.left >= 0 && row.right - row.left >= sample_width * 2;
 }
 
 /*
- * ========== 模块：find_track ==========
- * 作用：近处二值图滤波 → 逐行找左右边 → 算中线偏差 error_px。
- * 输入：
- *   gray     - 灰度图（简化版暂不用，以后对比度校验再用）
- *   binary   - 二值图，0 黑 1 白；本函数会先滤波改它
- *   width/height - 图像宽高，例如 160x120
- *   rows     - 输出：每行 left/right/center，没有边为 -1
- *   widths   - 学宽用（本版暂不用）
- *   roadside - 蓝色路面掩码（本版暂不用）
- * 输出：
- *   TrackResult.valid      - 这帧能不能用来转向
- *   TrackResult.error_px   - 中线相对图像中心的偏差，偏右为正
- *   TrackResult.valid_rows - 参与转向的有效中线行数
+ * ========== looks_straight ==========
+ * 远～近这一段里：双边够多、中线靠近画面中心、左右摆动不大 → 当作正对直道，允许学宽。
  */
+bool looks_straight(const TrackRow* rows, int width, int far_row, int near_row)
+{
+    int count = 0;                         // 双边有效行数
+    int leftmost_center = width;           // 这段里中线最左
+    int rightmost_center = 0;              // 这段里中线最右
+    const int image_center = (width - 1) / 2;
+
+    for (int y = far_row; y <= near_row; ++y)
+    {
+        if (!has_pair(rows[y]))
+        {
+            continue;
+        }
+        const int center = (rows[y].left + rows[y].right) / 2;
+        if (std::abs(center - image_center) > learning_center_limit)
+        {
+            return false;  // 车身明显偏了，别学（弯道宽度会虚高）
+        }
+        leftmost_center = std::min(leftmost_center, center);
+        rightmost_center = std::max(rightmost_center, center);
+        ++count;
+    }
+    return count >= learning_min_rows &&
+           rightmost_center - leftmost_center <= learning_center_span;
+}
+
+/*
+ * ========== learn_widths ==========
+ * 直道上逐行记赛宽；连续 learning_frames 帧差不多才写入 learned 并冻结。
+ * widths[] 跨帧保留（app_preview 里只构造一次），停车区变宽不会反复改表。
+ */
+void learn_widths(const TrackRow* rows, TrackWidth* widths, int width, int height,
+                  int far_row, int near_row)
+{
+    const bool straight = looks_straight(rows, width, far_row, near_row);
+    for (int y = far_row; y < height - 1; ++y)
+    {
+        auto& memory = widths[y];
+        if (memory.learned > 0)
+        {
+            continue;  // 这行已经标定成功，不再改
+        }
+        if (!straight || !has_pair(rows[y]))
+        {
+            memory.stable_frames = 0;  // 弯道或没双边：打断连续计数
+            continue;
+        }
+
+        const int road_width = rows[y].right - rows[y].left;
+        if (memory.stable_frames > 0 &&
+            std::abs(road_width - memory.candidate) <= learning_width_tolerance)
+        {
+            ++memory.stable_frames;  // 和上一帧候选差不多，加一票
+        }
+        else
+        {
+            memory.stable_frames = 1;  // 重新开始攒
+        }
+        memory.candidate = road_width;
+        if (memory.stable_frames >= learning_frames)
+        {
+            memory.learned = road_width;  // 冻结本行赛宽
+        }
+    }
+}
+}  // namespace
+
 TrackResult find_track(const std::uint8_t* gray, std::uint8_t* binary,
                        int width, int height, TrackRow* rows, TrackWidth* widths,
-                       const std::uint8_t* roadside)
+                       const std::uint8_t* roadside, bool allow_learn)
 {
-    (void)gray;      // 本版不用灰度，消掉未使用警告
-    (void)widths;    // 学宽以后再写
-    (void)roadside;  // 蓝底以后再写
+    (void)roadside;  // 蓝底以后再加
 
-    TrackResult result;  // 成员默认：0 / false / 0.0
-
-    // 图太小，取邻居会越界
-    if (width < 17 || height < 6)
+    TrackResult result;
+    if (width < 2 * frame_margin + 1 || height < 6 || widths == nullptr)
     {
         return result;
     }
+    std::fill_n(rows, height, TrackRow{});  // 每帧清边线；widths 不清理
 
-    // 清空上一帧残留的边线；等价 C：每行 left=right=center=-1
-    std::fill_n(rows, height, TrackRow{});
+    const int far_row = height * CAR_TRACK_FAR_PCT / 100;                  // 搜边最远
+    const int near_row = height * CAR_TRACK_NEAR_PCT / 100;                // 学宽用的近界
+    const int steering_first_row = height * CAR_TRACK_NEAR_PCT / 100 + 1;  // 转向统计起点
 
-    // 只处理偏下路面：120 行时 far_row=54（远处糊、易假边）
-    const int far_row = height * 45 / 100;
-
-    /*
-     * ----- 八邻域滤波 -----
-     * 看周围 8 格有多少白(=1)：
-     *   >=5 → 置白；<=2 → 置黑；3~4 → 不动
-     * y/x 各留 1 像素边，保证 i±1、i±width 不越界
-     */
+    // ----- 八邻域滤波 -----
     for (int y = far_row - 1; y < height - 1; ++y)
     {
         for (int x = 1; x < width - 1; ++x)
         {
-            const int i = y * width + x;  // 当前点一维下标
-
-            // 上3 + 左右2 + 下3
+            const int i = y * width + x;
             const int whites =
                 binary[i - width - 1] + binary[i - width] + binary[i - width + 1] +
                 binary[i - 1] + binary[i + 1] +
                 binary[i + width - 1] + binary[i + width] + binary[i + width + 1];
-
             if (whites >= 5)
             {
-                binary[i] = 1;  // 周围够白，当成白道
+                binary[i] = 1;
             }
             else if (whites <= 2)
             {
-                binary[i] = 0;  // 周围太黑，清掉孤立白点
+                binary[i] = 0;
             }
         }
     }
 
-    /*
-     * ----- 逐行搜边 + 算中线误差 -----
-     * 从近（画面下方）扫到 far_row；两边都有才算中线；
-     * 转向统计只用更近的一段（约下 30% 高度）。
-     */
-    const int near_row = height - 2;  // 最底可用行（留 1 行边）
-    int center_sum = 0;               // 近端中线 x 累加
-    int valid_rows = 0;               // 近端有效行数
+    // ----- 先爬右边，再爬左边 -----
+    follow_edge(gray, binary, width, height, far_row, 1, &TrackRow::right, rows);
+    follow_edge(gray, binary, width, height, far_row, -1, &TrackRow::left, rows);
 
-    for (int y = near_row; y >= far_row; --y)
+    // ----- 仅 KEY1 按住时学宽；松开保持已学结果 -----
+    if (allow_learn)
     {
-        const int left = find_left_on_row(binary, width, y);    // 左边 x
-        const int right = find_right_on_row(binary, width, y);  // 右边 x
+        learn_widths(rows, widths, width, height, far_row, near_row);
+    }
 
-        rows[y].left = left;
-        rows[y].right = right;
+    // ----- 双边 / 单边半宽 → 中线 → 近端误差 -----
+    // center_twice = 2*center，避免反复 /2 丢精度；单边时用 learned 推另一侧
+    int center_sum_twice = 0;
+    for (int y = far_row; y < height - 1; ++y)
+    {
+        auto& row = rows[y];
+        const int road_width = widths[y].learned;
+        const bool paired = has_pair(row);
 
-        // 缺边，或左右反了，本行作废
-        if (left < 0 || right < 0 || left >= right)
+        if (road_width > 0 && y >= steering_first_row)
         {
-            continue;
+            ++result.learned_rows;  // 近端已学宽的行数（状态栏 Cal）
         }
 
-        const int center = (left + right) / 2;  // 本行中线
-        rows[y].center = center;
-
-        // 只拿近处行参与转向（120 行时约 y>=84）
-        if (y >= height * 70 / 100)
+        int center_twice;
+        if (paired)
         {
-            center_sum += center;
-            ++valid_rows;
+            center_twice = row.left + row.right;  // 2*((L+R)/2)
+        }
+        else if (row.right >= 0 && road_width > 0)
+        {
+            // 只有右边：中线 = 右边 - 半宽
+            center_twice = 2 * row.right - road_width;
+        }
+        else if (row.left >= 0 && road_width > 0)
+        {
+            // 只有左边：中线 = 左边 + 约半宽（旧车略放大到 1.3 倍宽）
+            center_twice = 2 * row.left + road_width * 130 / 100;
+        }
+        else
+        {
+            continue;  // 没边，或有单边但还没学到宽
+        }
+
+        if (center_twice < 0 || center_twice > 2 * (width - 1))
+        {
+            continue;  // 补出来飞出画面，丢掉
+        }
+
+        row.center = center_twice / 2;
+        if (y >= steering_first_row)
+        {
+            center_sum_twice += center_twice;
+            ++result.valid_rows;
+            if (!paired)
+            {
+                ++result.single_rows;  // 靠半宽补出来的行
+            }
         }
     }
 
-    result.valid_rows = valid_rows;
-
-    // 至少 8 行中线才信这帧
-    if (valid_rows >= 8)
+    if (result.valid_rows >= CAR_MIN_PATH_ROWS)
     {
-        // 平均中线；图像中心约 (width-1)/2；偏右 → error_px 为正
-        const float mean_center = static_cast<float>(center_sum) / valid_rows;
-        result.error_px = mean_center - (width - 1) * 0.5f;
+        // mean(center) - 画面中心；写成 twice 形式与旧车一致
+        result.error_px =
+            (static_cast<float>(center_sum_twice) / result.valid_rows - (width - 1)) * 0.5f;
         result.valid = true;
     }
-
     return result;
 }

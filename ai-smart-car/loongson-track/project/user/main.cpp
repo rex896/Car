@@ -1,39 +1,70 @@
-#include <cstdio>
+/*********************************************************************************************************************
+* LS2K0300 Opensourec Library 即（LS2K0300 开源库）是一个基于官方 SDK 接口的第三方开源库
+* Copyright (c) 2022 SEEKFREE 逐飞科技
+*
+* 本文件在开源库 UVC+IPS200 例程基础上保留入口结构；
+* 循迹预览逻辑放在 project/code/app_preview.*，需要时在下方开关打开即可。
+********************************************************************************************************************/
 
-#include "car_config.h"
-#include "drive.hpp"
-#include "steer.hpp"
-#include "track.hpp"
+#include "zf_common_headfile.hpp"
 
-// 自学空工程：库与编译已就绪。业务按阶段自己写。
-// 对照：/home/rex/loongson-virtual-car
-// 阶段2 只看线 → 3 舵机 → 4 开环 → 5 闭环差速 → 6 黄线/学宽/单边
+#include "app_preview.hpp"
 
-int main(int /*argc*/, char** /*argv*/)
+// 0 = 开源库原样：灰/彩图交替显示
+// 1 = 跑我们的循迹预览（vision + track 画边线）
+#define RUN_TRACK_PREVIEW 1
+
+zf_device_ips200 ips200;  // 2 寸 IPS 屏幕
+zf_device_uvc uvc_dev;    // UVC 摄像头
+uint16 count = 0;         // 帧计数（例程里用来切换显示模式）
+uint8 show_flag = 0;      // 0 灰度，1 彩色
+
+int main()
 {
-    std::puts("loongson-track：骨架编译通过。请按阶段实现 track / steer / drive。");
-    std::printf("参数备忘：舵机中位 %d，默认速度 %d，图 %dx%d\n",
-                CAR_SERVO_CENTER, CAR_SPEED_TARGET_DEFAULT, CAR_IMG_W, CAR_IMG_H);
+    // 初始化屏幕（帧缓冲路径 FB_PATH，一般是 /dev/fb0）
+    ips200.init(FB_PATH);
 
-    // 主循环目标形态（单线程，不要再开 Servo/Motor worker）：
-    //
-    //   初始化摄像头、屏幕；（阶段3+）Steer::start；（阶段4+）Drive::start
-    //   while (取到新图) {
-    //       灰度 /（阶段6）黄线处理 / 二值化
-    //       TrackResult t = find_track(...)
-    //       int angle = steer.update(t)          // 阶段3
-    //       drive.update(有帧, steer.turn_ratio()) // 阶段4+
-    //       IPS200 画边线与状态
-    //   }
-    //
-    TrackRow rows[CAR_IMG_H]{};
-    TrackWidth widths[CAR_IMG_H]{};
-    (void)rows;
-    (void)widths;
-    Steer steer;
-    Drive drive;
-    (void)steer;
-    (void)drive;
+    // 初始化摄像头；失败直接退出
+    if (uvc_dev.init(UVC_PATH) < 0)
+    {
+        return -1;
+    }
 
+#if RUN_TRACK_PREVIEW
+    // ----- 阶段2：循迹预览（实现都在 app_preview 模块）-----
+    // 以后加舵机/电机，也可以同样在 code/ 新建模块，再在这里加一行调用。
+    return app_run_track_preview(uvc_dev, ips200);
+#else
+    // ----- 开源库原例程主循环：灰图 / 彩图每 200 帧切换 -----
+    while (1)
+    {
+        if (uvc_dev.wait_image_refresh() == 0)
+        {
+            if (count++ >= 200)
+            {
+                show_flag = !show_flag;
+                count = 0;
+            }
+
+            if (show_flag)
+            {
+                uint16* rgb_image = uvc_dev.get_rgb_image_ptr();
+                if (NULL != rgb_image)
+                {
+                    ips200.displayimage_rgb565(rgb_image, UVC_WIDTH, UVC_HEIGHT);
+                }
+            }
+            else
+            {
+                uint8* gray_image = uvc_dev.get_gray_image_ptr();
+                if (NULL != gray_image)
+                {
+                    ips200.displayimage_gray(gray_image, UVC_WIDTH, UVC_HEIGHT);
+                }
+            }
+        }
+        system_delay_ms(10);
+    }
     return 0;
+#endif
 }

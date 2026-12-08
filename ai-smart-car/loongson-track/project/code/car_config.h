@@ -10,21 +10,31 @@
 #define CAR_TRACK_NEAR_PCT        70
 #define CAR_STEER_PREVIEW_GAIN    1.5f
 #define CAR_MIN_PATH_ROWS         8
+// 二值化前：赛道偏黑时加大 C / 模糊核；边糊了就减小
+#define CAR_THRESH_BLOCK          21    // 自适应邻域，必须奇数
+#define CAR_THRESH_C              8     // 越大越容易变白
+#define CAR_GRAY_BLUR_KSIZE       3     // 灰度模糊核 3/5；0=关
+
+// ----- 车载屏显示（只影响 IPS，不改搜边坐标系）-----
+#define CAR_DISPLAY_ROTATION      180     // 0/90/180/270；先改 0 测帧率，看着倒再改回 180
+#define CAR_STATUS_HEIGHT         24    // 画面下方状态栏高度（屏幕像素）
+#define CAR_STATUS_EVERY_N        5     // 状态字每 N 帧重画一次（省 putText）
 
 // ----- 舵机（龙芯 PWM2，实车需 50Hz，可用 servo_test.sh）-----
 #define CAR_SERVO_CENTER          88
-#define CAR_SERVO_MAX_ANGLE       10.0f   // 相对中位限幅 → 约 78～98
+#define CAR_SERVO_MAX_ANGLE       13.0f   // 相对中位限幅 → 75-101
 #define CAR_ANGLE_PER_PIXEL       0.3f
 #define CAR_SERVO_KD              0.02f
 // 中线偏右（error>0）→ 舵机角度减小（右转）
 
 // ----- 电机 HIP4082：1=左 2=右；编码器符号左+ 右- -----
 #define CAR_DUTY_PERCENT          40
-#define CAR_SPEED_TARGET_DEFAULT  400     // 计数 / 约 10ms
+#define CAR_SPEED_TARGET_DEFAULT  200 // 计数 / 约 10ms
 #define CAR_SPEED_KP              0.2f
 #define CAR_SPEED_KI              0.02f
 #define CAR_ENCODER_LEFT_SIGN     (+1)
 #define CAR_ENCODER_RIGHT_SIGN    (-1)
 #define CAR_FRAME_TIMEOUT_MS      300
 
-#define CAR_KEY2_PATH             "/dev/zf_gpio_key_2"
+#define CAR_KEY1_PATH             "/dev/zf_gpio_key_1"  // 按住学宽；按下沿清空重学
+#define CAR_KEY2_PATH             "/dev/zf_gpio_key_2"  // 电机启停

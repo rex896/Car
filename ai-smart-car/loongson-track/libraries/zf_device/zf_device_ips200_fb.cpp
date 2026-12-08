@@ -35,6 +35,8 @@
 #include "zf_common_font.hpp"
 #include "zf_common_function.hpp"
 
+#include <cstring>
+
 //-------------------------------------------------------------------------------------------------------------------
 // 函数简介     无参构造函数
 // 参数说明     void
@@ -419,8 +421,28 @@ void zf_device_ips200::show_rgb565_image (uint16 x, uint16 y, const uint16 *imag
     uint16 dw = dis_width ? dis_width : width;
     uint16 dh = dis_height ? dis_height : height;
 
-    if (width == 0 || height == 0 || dw == 0 || dh == 0)
+    if (width == 0 || height == 0 || dw == 0 || dh == 0 || image == nullptr || screen_base == nullptr)
         return;
+
+    // 快路径：1:1、不换字节序 → 按行 memcpy，避免 240×320 次 draw_point（那是帧率杀手）
+    if (color_mode == 0 && width == dw && height == dh &&
+        x + dw <= this->width && y + dh <= this->height)
+    {
+        if (x == 0 && dw == this->width)
+        {
+            std::memcpy(screen_base + (uint32_t)y * this->width,
+                        image,
+                        (size_t)dw * dh * sizeof(uint16));
+            return;
+        }
+        for (uint16 dy = 0; dy < dh; ++dy)
+        {
+            std::memcpy(screen_base + (uint32_t)(y + dy) * this->width + x,
+                        image + (uint32_t)dy * width,
+                        (size_t)dw * sizeof(uint16));
+        }
+        return;
+    }
 
     for (uint16 dy = 0; dy < dh; dy++)
     {
