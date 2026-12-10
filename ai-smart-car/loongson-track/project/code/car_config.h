@@ -5,10 +5,11 @@
 // ----- 图像 -----
 #define CAR_IMG_W                 160
 #define CAR_IMG_H                 120
-// 搜边/学宽行带（120 行画面）：远 54、近 84；转向从 85 行起
-#define CAR_TRACK_FAR_PCT         45
+// 搜边/学宽行带（120 行画面）：FAR=爬边最远行；NEAR=学宽近界，转向从 NEAR 下一行起
+// 画面干净时 FAR 可到 0，从上扫到近端；噪声大再抬高
+#define CAR_TRACK_FAR_PCT         0
 #define CAR_TRACK_NEAR_PCT        70
-#define CAR_STEER_PREVIEW_GAIN    1.5f
+#define CAR_STEER_PREVIEW_GAIN    1.5f  // 弯道前瞻：近端前半-后半中线差的增益；直道≈0
 #define CAR_MIN_PATH_ROWS         8
 // 二值化前：赛道偏黑时加大 C / 模糊核；边糊了就减小
 #define CAR_THRESH_BLOCK          21    // 自适应邻域，必须奇数
@@ -36,8 +37,8 @@
 // ----- 舵机（龙芯 PWM2，实车需 50Hz，可用 servo_test.sh）-----
 #define CAR_SERVO_CENTER          88
 #define CAR_SERVO_MAX_ANGLE       13.0f   // 相对中位限幅 → 75-101
-#define CAR_ANGLE_PER_PIXEL       0.3f
-#define CAR_SERVO_KD              0.02f
+#define CAR_ANGLE_PER_PIXEL       0.2f
+#define CAR_SERVO_KD              0.1f
 // 中线偏右（error>0）→ 舵机角度减小（右转）
 
 // ----- 电机 HIP4082：1=左 2=右；编码器符号左+ 右- -----
@@ -45,6 +46,9 @@
 #define CAR_SPEED_TARGET_DEFAULT  200 // 计数 / 约 10ms
 #define CAR_SPEED_KP              0.2f
 #define CAR_SPEED_KI              0.02f
+// |turn_ratio| 小于此值：两轮同速；超过后从 0 线性拉到满差速
+// 0.3 ≈ 舵偏 0.3×13≈4° 才开始差速，压直道小摆
+#define CAR_DIFF_DEADZONE         0.3f
 #define CAR_ENCODER_LEFT_SIGN     (+1)
 #define CAR_ENCODER_RIGHT_SIGN    (-1)
 #define CAR_FRAME_TIMEOUT_MS      300

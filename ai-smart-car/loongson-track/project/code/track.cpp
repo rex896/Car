@@ -5,8 +5,8 @@
 
 /*
  * track.cpp —— 核心循迹 + 学宽/半宽补线
- * 流程：滤波 → 爬边 → 直道学宽 → 双边或单边半宽中线 → error_px
- * 尚未加：蓝底、弯道前瞻增益
+ * 流程：滤波 → 爬边 → 直道学宽 → 双边或单边半宽中线 → error_px（含弯道前瞻）
+ * 尚未加：蓝底
  */
 
 namespace
@@ -305,9 +305,12 @@ TrackResult find_track(const std::uint8_t* gray, std::uint8_t* binary,
     const int far_row = height * CAR_TRACK_FAR_PCT / 100;                  // 搜边最远
     const int near_row = height * CAR_TRACK_NEAR_PCT / 100;                // 学宽用的近界
     const int steering_first_row = height * CAR_TRACK_NEAR_PCT / 100 + 1;  // 转向统计起点
+    // 近端带再切两半：更远的一半叫 front，更近的一半叫 back，用来做前瞻
+    const int steering_split_row =
+        steering_first_row + (height - 1 - steering_first_row) / 2;
 
-    // ----- 八邻域滤波 -----
-    for (int y = far_row - 1; y < height - 1; ++y)
+    // ----- 八邻域滤波（far_row=0 时从第 0 行起，避免 y=-1）-----
+    for (int y = std::max(0, far_row - 1); y < height - 1; ++y)
     {
         for (int x = 1; x < width - 1; ++x)
         {
@@ -337,9 +340,11 @@ TrackResult find_track(const std::uint8_t* gray, std::uint8_t* binary,
         learn_widths(rows, widths, width, height, far_row, near_row);
     }
 
-    // ----- 双边 / 单边半宽 → 中线 → 近端误差 -----
+    // ----- 双边 / 单边半宽 → 中线 → 近端误差 + 前瞻 -----
     // center_twice = 2*center，避免反复 /2 丢精度；单边时用 learned 推另一侧
     int center_sum_twice = 0;
+    int front_center_sum_twice = 0;  // 近端带里更远那一半
+    int front_rows = 0;
     for (int y = far_row; y < height - 1; ++y)
     {
         auto& row = rows[y];
@@ -381,6 +386,11 @@ TrackResult find_track(const std::uint8_t* gray, std::uint8_t* binary,
         {
             center_sum_twice += center_twice;
             ++result.valid_rows;
+            if (y < steering_split_row)
+            {
+                front_center_sum_twice += center_twice;
+                ++front_rows;
+            }
             if (!paired)
             {
                 ++result.single_rows;  // 靠半宽补出来的行
@@ -393,6 +403,18 @@ TrackResult find_track(const std::uint8_t* gray, std::uint8_t* binary,
         // mean(center) - 画面中心；写成 twice 形式与旧车一致
         result.error_px =
             (static_cast<float>(center_sum_twice) / result.valid_rows - (width - 1)) * 0.5f;
+        // 前瞻：同一帧看中线往哪拐；直道平移时 front≈back，这项≈0
+        const int back_rows = result.valid_rows - front_rows;
+        if (front_rows >= CAR_MIN_PATH_ROWS / 2 && back_rows >= CAR_MIN_PATH_ROWS / 2)
+        {
+            const float front_center =
+                0.5f * static_cast<float>(front_center_sum_twice) / front_rows;
+            const float back_center =
+                0.5f * static_cast<float>(center_sum_twice - front_center_sum_twice) /
+                back_rows;
+            result.error_px +=
+                CAR_STEER_PREVIEW_GAIN * (front_center - back_center);
+        }
         result.valid = true;
     }
     return result;

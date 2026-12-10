@@ -236,10 +236,26 @@ void Drive::reset_pids()
  * 与旧 motor_run::set_closed_loop 同逻辑：
  * 外轮 = speed_target_；内轮随 |turn_ratio| 降到
  * speed_target_ - (speed_target_ + reverse_inner_) * |ratio|
+ * 小舵角先死区：|ratio|≤CAR_DIFF_DEADZONE → 两轮同速；再线性映射到满差速。
  */
 bool Drive::apply_closed_loop(float turn_ratio)
 {
     turn_ratio = std::clamp(turn_ratio, -1.0f, 1.0f);
+    const float deadzone = CAR_DIFF_DEADZONE;
+    if (deadzone > 0.0f && deadzone < 1.0f)
+    {
+        const float abs_ratio = std::abs(turn_ratio);
+        if (abs_ratio <= deadzone)
+        {
+            turn_ratio = 0.0f;  // 直道小摆：不差速
+        }
+        else
+        {
+            // (deadzone, 1] → (0, 1]，越过死区后从 0 爬到满差速
+            const float scaled = (abs_ratio - deadzone) / (1.0f - deadzone);
+            turn_ratio = (turn_ratio > 0.0f) ? scaled : -scaled;
+        }
+    }
     const float ratio_abs = std::abs(turn_ratio);
 
     const int inner_target = static_cast<int>(std::lround(
