@@ -1,4 +1,5 @@
 #include "drive.hpp"
+#include "pedestrian.hpp"
 
 #include <algorithm>   // std::clamp、std::min、std::abs
 #include <cerrno>      // EINTR
@@ -370,6 +371,7 @@ void Drive::release_all()
 void Drive::worker_loop()
 {
     auto next_tick = std::chrono::steady_clock::now();
+    bool enabled = false;  // 仅 K2 切换许可，等人时按停会取消自动恢复。
 
     while (running_.load())
     {
@@ -410,8 +412,8 @@ void Drive::worker_loop()
         }
 
         const bool was_moving = moving_.load();
-        // 丢线不停：只靠 KEY2（你要求删掉丢线停机）
-        const bool next = toggle ? !was_moving : was_moving;
+        if (toggle) enabled = !enabled;
+        const bool next = enabled && !(pedestrian_ && pedestrian_->waiting());
 
         if (next != was_moving)
         {
@@ -458,13 +460,14 @@ void Drive::worker_loop()
     moving_.store(false);
 }
 
-bool Drive::start(int speed_target, int reverse_inner)
+bool Drive::start(int speed_target, int reverse_inner, const Pedestrian* pedestrian)
 {
     if (running_.load())
     {
         return true;
     }
 
+    pedestrian_ = pedestrian;
     speed_target_ = speed_target;
     reverse_inner_ = reverse_inner;
 

@@ -69,6 +69,12 @@ aux_source_directory(../../libraries/zf_device DIR_SRCS)
 aux_source_directory(../../libraries/zf_driver DIR_SRCS)
 aux_source_directory(../../libraries/zf_components/seekfree_assistant DIR_SRCS)
 
+# TinyNet 的权重和卷积单独编译，优化选项仅用于卷积。
+set(TINYNET_DIR ${CURRENT_DIR}/../model/tinynet_v3)
+include_directories(${TINYNET_DIR})
+list(APPEND DIR_SRCS ${TINYNET_DIR}/tinynet.c ${TINYNET_DIR}/tinynet_weights.c)
+set_source_files_properties(${TINYNET_DIR}/tinynet.c PROPERTIES COMPILE_FLAGS "-funroll-loops -ffast-math")
+
 # 生成可执行文件 & 配置属性
 add_executable(${PROJ_NAME} ${DIR_SRCS})
 set_target_properties(${PROJ_NAME} PROPERTIES

@@ -23,6 +23,11 @@
 #define CAR_ZEBRA_NEAR_ROW        95    // 条纹到过此行后，双边不足时延长恢复确认
 #define CAR_ZEBRA_CLEAR_FRAMES    3     // 退出前连续确认的无条纹帧数
 
+// ----- 全程行人识别，与斑马线转向独立 -----
+#define CAR_PERSON_ENABLE         1     // 0 关闭推理和自动停车，1 开启
+#define CAR_PERSON_THRESHOLD      0.65f // 有人概率达到阈值时停车
+#define CAR_PERSON_CLEAR_FRAMES   3     // 连续无人推理次数，达到后允许恢复
+
 // ----- 黄框填蓝底（1=开，0=整模块跳过）-----
 #define CAR_YELLOW_FILL           0
 // HSV 抄旧车；现场偏色再调

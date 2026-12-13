@@ -13,6 +13,8 @@
  * 主循环：update(turn_ratio) 只更新差速指令。
  * 后台线程：每 10ms 做 KEY2 / 采编码 / PI / 写 PWM（和旧 motor_run 一样）。
  */
+class Pedestrian;
+
 class Drive
 {
 public:
@@ -21,7 +23,8 @@ public:
 
     // speed_target：每约 10ms 编码器计数
     // reverse_inner：满舵内轮目标；0=减速到停
-    bool start(int speed_target = CAR_SPEED_TARGET_DEFAULT, int reverse_inner = 0);
+    bool start(int speed_target = CAR_SPEED_TARGET_DEFAULT, int reverse_inner = 0,
+               const Pedestrian* pedestrian = nullptr);
     void stop();  // 停线程 → 停车 → 关文件
 
     // 主循环每帧调用：只把舵机差速比交给速度环线程
@@ -60,6 +63,7 @@ private:
     void release_all();
     void worker_loop();  // 10ms：KEY2 + 编码 + PI
 
+    const Pedestrian* pedestrian_ = nullptr;  // 生命周期覆盖电机线程
     Channel channels_[2];
     int key_fd_ = -1;
     int lock_fd_ = -1;

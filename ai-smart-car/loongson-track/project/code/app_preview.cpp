@@ -12,6 +12,7 @@
 #include "vision.hpp"
 #include "yellow_fill.hpp"
 #include "zebra.hpp"
+#include "pedestrian.hpp"
 #include "zf_common_font.hpp"
 
 namespace
@@ -89,9 +90,10 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
     TrackWidth widths[CAR_IMG_H] = {};  // 跨帧保留学宽
 
     Steer steer;
+    Pedestrian pedestrian;  // 先创建，确保电机线程先退出
     Drive drive;
     const bool steer_on = steer.start();
-    const bool drive_on = drive.start(CAR_SPEED_TARGET_DEFAULT, 0);
+    const bool drive_on = drive.start(CAR_SPEED_TARGET_DEFAULT, 0, &pedestrian);
 
     std::printf("循迹：旋转 %d 放大 %.1fx；舵机 %s；电机 %s；黄填 %s。\n",
                 rotation, scale,
@@ -105,6 +107,7 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
     while (camera.wait_image_refresh() == 0)
     {
         const cv::Mat frame = camera.get_frame_mjpg();
+        pedestrian.submit(frame);  // 使用未画线的彩色原帧，停车时也继续识别
 
         yellow_fill.process(frame, preview_gray, track_gray, roadside,
                             CAR_IMG_W, CAR_IMG_H);
@@ -121,7 +124,6 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
             stripe_row < 0 && !zebra.holding(), &contours);
 
         zebra.update(stripe_row, track);
-        // 行人模型接入点：后续用原始 frame 和条纹位置判断是否停车。
         if (zebra.holding())
         {
             steer.hold_angle(zebra.angle());
@@ -205,7 +207,7 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
             // 停车时显示对准数据，起步后继续使用原状态栏。
             char align_status[48];
             const char* screen_status = status;
-            if (!drive.moving() && !zebra_visible)
+            if (!drive.moving() && !zebra_visible && !pedestrian.waiting())
             {
                 if (track.valid)
                 {
@@ -217,6 +219,16 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
                     std::snprintf(align_status, sizeof(align_status), "E:-- S:%d C:%d",
                                   steer.angle(), track.learned_rows);
                 }
+                screen_status = align_status;
+            }
+            else if (CAR_PERSON_ENABLE)
+            {
+                const float p = pedestrian.probability();
+                const char* phase = pedestrian.waiting() ? "WAIT" :
+                    (zebra_visible ? zebra.label() : (drive.moving() ? "RUN" : "STP"));
+                if (p < 0) std::snprintf(align_status, sizeof(align_status), "WAIT P:--");
+                else std::snprintf(align_status, sizeof(align_status), "%s P:%.2f S:%d",
+                                   phase, p, steer.angle());
                 screen_status = align_status;
             }
             draw_status(canvas, status_mask, status_y, image_area.x + 4, screen_status);
@@ -232,7 +244,12 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
         if (++log_div >= 20)
         {
             log_div = 0;
-            std::puts(status);
+            if (CAR_PERSON_ENABLE)
+                std::printf("%s %s P:%.3f E:%+.1f S:%d\n", status,
+                            pedestrian.waiting() ? "WAIT" : "CLEAR", pedestrian.probability(),
+                            track.error_px, steer.angle());
+            else
+                std::puts(status);
             std::fflush(stdout);
         }
     }
