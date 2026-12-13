@@ -14,14 +14,14 @@ namespace
 constexpr int sample_width = 4;                 // 算灰度差时左右各看几个点
 constexpr int min_contrast = 20 * sample_width; // 灰度差小于此值不认边
 constexpr int search_margin = 8;                // 跟着上一边走时的搜索半宽
-constexpr int frame_margin = 8;                 // 左右边框不采（防屏幕框）
+constexpr int frame_margin = 12;                // 左右边缘各留 12 像素，减少画幅截断被当成赛道边线
 constexpr int max_search_gap = 6;               // 丢边后搜索窗最多放宽几行
 // ----- 学宽（对齐旧车）-----
 constexpr int learning_frames = 3;              // 连续稳定几帧才写入 learned
 constexpr int learning_width_tolerance = 4;     // 同行跨帧宽度容差（像素）
 constexpr int learning_center_limit = 18;       // 标定时中线离画面中心不超过此值
 constexpr int learning_center_span = 8;         // 前瞻带内中线左右摆动不超过此值
-constexpr int learning_min_rows = 20;           // 至少这么多双边行才算“够直可学”
+constexpr int learning_min_rows = 20;           // 学宽用近端这么多行；双边够数且够直才写入
 
 // 像素坐标；x/y 为 -1 表示无效
 struct Point
@@ -192,7 +192,11 @@ void follow_edge(const std::uint8_t* gray, const std::uint8_t* binary,
             const Point black{point.x + neighbors[i].x, point.y + neighbors[i].y};
             const Point white{point.x + neighbors[(i + 1) % 8].x,
                               point.y + neighbors[(i + 1) % 8].y};
-            if (black.y > point.y || black.y < far_row)  // 不往下、不超出远界
+            // 黑点和白点都要在画面内，确认后才能读二值图。
+            if (black.y > point.y || black.y < far_row || black.y >= height ||
+                black.x < 0 || black.x >= width ||
+                white.x < 0 || white.x >= width ||
+                white.y < 0 || white.y >= height)
             {
                 continue;
             }
@@ -220,7 +224,7 @@ bool has_pair(const TrackRow& row)
 
 /*
  * ========== looks_straight ==========
- * 远～近这一段里：双边够多、中线靠近画面中心、左右摆动不大 → 当作正对直道，允许学宽。
+ * 指定行带里：双边够多、中线靠近画面中心、左右摆动不大 → 当作正对直道，允许学宽。
  */
 bool looks_straight(const TrackRow* rows, int width, int far_row, int near_row)
 {
@@ -250,14 +254,16 @@ bool looks_straight(const TrackRow* rows, int width, int far_row, int near_row)
 
 /*
  * ========== learn_widths ==========
- * 直道上逐行记赛宽；连续 learning_frames 帧差不多才写入 learned 并冻结。
- * widths[] 跨帧保留（app_preview 里只构造一次），停车区变宽不会反复改表。
+ * 只用画面最靠下的 learning_min_rows 行判定/写入赛宽（近端更稳，远段常凑不满双边）。
+ * 连续 learning_frames 帧差不多才冻结；widths[] 跨帧保留，学成后不改。
  */
-void learn_widths(const TrackRow* rows, TrackWidth* widths, int width, int height,
-                  int far_row, int near_row)
+void learn_widths(const TrackRow* rows, TrackWidth* widths, int width, int height)
 {
-    const bool straight = looks_straight(rows, width, far_row, near_row);
-    for (int y = far_row; y < height - 1; ++y)
+    const int band_last = height - 2;
+    const int band_first =
+        std::max(0, band_last - learning_min_rows + 1);  // 近处 20 行
+    const bool straight = looks_straight(rows, width, band_first, band_last);
+    for (int y = band_first; y <= band_last; ++y)
     {
         auto& memory = widths[y];
         if (memory.learned > 0)
@@ -303,14 +309,13 @@ TrackResult find_track(const std::uint8_t* gray, std::uint8_t* binary,
     std::fill_n(rows, height, TrackRow{});  // 每帧清边线；widths 不清理
 
     const int far_row = height * CAR_TRACK_FAR_PCT / 100;                  // 搜边最远
-    const int near_row = height * CAR_TRACK_NEAR_PCT / 100;                // 学宽用的近界
     const int steering_first_row = height * CAR_TRACK_NEAR_PCT / 100 + 1;  // 转向统计起点
     // 近端带再切两半：更远的一半叫 front，更近的一半叫 back，用来做前瞻
     const int steering_split_row =
         steering_first_row + (height - 1 - steering_first_row) / 2;
 
-    // ----- 八邻域滤波（far_row=0 时从第 0 行起，避免 y=-1）-----
-    for (int y = std::max(0, far_row - 1); y < height - 1; ++y)
+    // ----- 八邻域滤波（要读上一行，从第 1 行起）-----
+    for (int y = std::max(1, far_row - 1); y < height - 1; ++y)
     {
         for (int x = 1; x < width - 1; ++x)
         {
@@ -337,7 +342,7 @@ TrackResult find_track(const std::uint8_t* gray, std::uint8_t* binary,
     // ----- 仅 KEY1 按住时学宽；松开保持已学结果 -----
     if (allow_learn)
     {
-        learn_widths(rows, widths, width, height, far_row, near_row);
+        learn_widths(rows, widths, width, height);
     }
 
     // ----- 双边 / 单边半宽 → 中线 → 近端误差 + 前瞻 -----
@@ -363,13 +368,13 @@ TrackResult find_track(const std::uint8_t* gray, std::uint8_t* binary,
         }
         else if (row.right >= 0 && road_width > 0)
         {
-            // 只有右边：中线 = 右边 - 半宽
-            center_twice = 2 * row.right - road_width;
+            // 只有右边：中线 = 右边 - 1.2×半宽
+            center_twice = 2 * row.right - road_width * 120 / 100;
         }
         else if (row.left >= 0 && road_width > 0)
         {
-            // 只有左边：中线 = 左边 + 约半宽（旧车略放大到 1.3 倍宽）
-            center_twice = 2 * row.left + road_width * 130 / 100;
+            // 只有左边：中线 = 左边 + 1.2×半宽
+            center_twice = 2 * row.left + road_width * 120 / 100;
         }
         else
         {

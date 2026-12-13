@@ -1,6 +1,7 @@
 #include "app_preview.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 
@@ -117,6 +118,31 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
 
         steer.update(track);
         drive.update(steer.turn_ratio());
+
+        // #region agent log
+        {
+            static int dbg_frame = 0;
+            if (drive.moving() && (++dbg_frame % 10) == 0)
+            {
+                if (FILE* f = std::fopen("/tmp/debug-967624.log", "a"))
+                {
+                    std::fprintf(
+                        f,
+                        "{\"sessionId\":\"967624\",\"runId\":\"turn-pre\",\"hypothesisId\":\"A\","
+                        "\"location\":\"app_preview.cpp:loop\",\"message\":\"steer cmd\","
+                        "\"timestamp\":%lld,\"data\":{\"valid\":%d,\"err\":%.2f,\"R\":%d,"
+                        "\"angle\":%d,\"tr\":%.3f}}\n",
+                        static_cast<long long>(
+                            std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::system_clock::now().time_since_epoch())
+                                .count()),
+                        track.valid ? 1 : 0, track.error_px, track.valid_rows,
+                        steer.angle(), steer.turn_ratio());
+                    std::fclose(f);
+                }
+            }
+        }
+        // #endregion
 
         vision_fill_gray_preview(preview_gray.ptr<std::uint8_t>(),
                                  preview.ptr<std::uint16_t>(),

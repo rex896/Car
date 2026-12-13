@@ -241,6 +241,9 @@ void Drive::reset_pids()
 bool Drive::apply_closed_loop(float turn_ratio)
 {
     turn_ratio = std::clamp(turn_ratio, -1.0f, 1.0f);
+    // #region agent log
+    const float raw_ratio = turn_ratio;
+    // #endregion
     const float deadzone = CAR_DIFF_DEADZONE;
     if (deadzone > 0.0f && deadzone < 1.0f)
     {
@@ -265,6 +268,34 @@ bool Drive::apply_closed_loop(float turn_ratio)
         turn_ratio > 0.0f ? inner_target : speed_target_,
         turn_ratio < 0.0f ? inner_target : speed_target_
     };
+
+    // #region agent log
+    {
+        static int dbg_tick = 0;
+        if ((++dbg_tick % 20) == 0)
+        {
+            if (FILE* f = std::fopen("/tmp/debug-967624.log", "a"))
+            {
+                std::fprintf(
+                    f,
+                    "{\"sessionId\":\"967624\",\"runId\":\"turn-pre\",\"hypothesisId\":\"B-C\","
+                    "\"location\":\"drive.cpp:apply_closed_loop\",\"message\":\"diff targets\","
+                    "\"timestamp\":%lld,\"data\":{\"raw\":%.3f,\"eff\":%.3f,\"inner\":%d,"
+                    "\"tL\":%d,\"tR\":%d,\"cL\":%d,\"cR\":%d,\"pL\":%d,\"pR\":%d,"
+                    "\"rev_in\":%d,\"dz\":%.2f}}\n",
+                    static_cast<long long>(
+                        std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::system_clock::now().time_since_epoch())
+                            .count()),
+                    raw_ratio, turn_ratio, inner_target, targets[0], targets[1],
+                    channels_[0].count, channels_[1].count,
+                    pwm_out_[0].load(), pwm_out_[1].load(),
+                    reverse_inner_, deadzone);
+                std::fclose(f);
+            }
+        }
+    }
+    // #endregion
 
     const int forward_limit = CAR_DUTY_PERCENT * 10;
 
