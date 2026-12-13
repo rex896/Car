@@ -17,6 +17,12 @@
 #define CAR_THRESH_C              8     // 越大越容易变白
 #define CAR_GRAY_BLUR_KSIZE       3     // 灰度模糊核 3/5；0=关
 
+// ----- 直道斑马线，图像坐标从上往下增大 -----
+#define CAR_ZEBRA_STRIPES         3     // 每行至少 3 根完整黑条（6 次跳变）
+#define CAR_ZEBRA_ROWS            4     // 连续符合的行数
+#define CAR_ZEBRA_NEAR_ROW        95    // 条纹到过此行后，双边不足时延长恢复确认
+#define CAR_ZEBRA_CLEAR_FRAMES    3     // 退出前连续确认的无条纹帧数
+
 // ----- 黄框填蓝底（1=开，0=整模块跳过）-----
 #define CAR_YELLOW_FILL           0
 // HSV 抄旧车；现场偏色再调

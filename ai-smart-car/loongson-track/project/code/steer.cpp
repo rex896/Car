@@ -248,3 +248,10 @@ float Steer::turn_ratio() const
         static_cast<float>(angle_ - CAR_SERVO_CENTER) / CAR_SERVO_MAX_ANGLE;
     return std::clamp(ratio, -1.0f, 1.0f);
 }
+
+void Steer::hold_angle(int angle)
+{
+    have_previous_error_ = false;
+    if (duty_fd_ >= 0 && angle != angle_ && write_angle(angle))
+        angle_ = angle;
+}

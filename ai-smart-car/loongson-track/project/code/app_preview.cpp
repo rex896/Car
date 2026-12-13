@@ -11,6 +11,7 @@
 #include "track.hpp"
 #include "vision.hpp"
 #include "yellow_fill.hpp"
+#include "zebra.hpp"
 #include "zf_common_font.hpp"
 
 namespace
@@ -82,6 +83,7 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
     cv::Mat binary;
     cv::Mat roadside;
     YellowFill yellow_fill;
+    Zebra zebra;
     TrackRow rows[CAR_IMG_H];
     TrackContours contours;  // 跨帧复用点链缓冲
     TrackWidth widths[CAR_IMG_H] = {};  // 跨帧保留学宽
@@ -108,16 +110,27 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
                             CAR_IMG_W, CAR_IMG_H);
         vision_binarize(track_gray, binary);
 
-        // allow_learn=true：直道时自动学宽（不依赖 KEY1）
+        const int stripe_row = zebra.detect(track_gray.ptr<std::uint8_t>(), binary.ptr<std::uint8_t>());
+        // 发现条纹就冻结学宽，保留正常搜边结果用于判断何时恢复。
         const TrackResult track = find_track(
             track_gray.ptr<std::uint8_t>(),
             binary.ptr<std::uint8_t>(),
             CAR_IMG_W, CAR_IMG_H,
             rows, widths,
             roadside.empty() ? nullptr : roadside.ptr<std::uint8_t>(),
-            true, &contours);
+            stripe_row < 0 && !zebra.holding(), &contours);
 
-        steer.update(track);
+        zebra.update(stripe_row, track);
+        // 行人模型接入点：后续用原始 frame 和条纹位置判断是否停车。
+        if (zebra.holding())
+        {
+            steer.hold_angle(zebra.angle());
+        }
+        else
+        {
+            steer.update(track);
+            if (stripe_row < 0 && track.valid) zebra.remember(steer.angle());
+        }
         drive.update(steer.turn_ratio());
 
         // #region agent log
@@ -178,6 +191,12 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
                       learning ? "LRN" : (track.valid ? "OK" : "NO"),
                       drive.moving() ? "RUN" : "STP");
 
+        const bool zebra_visible = stripe_row >= 0 || zebra.holding();
+        if (zebra_visible)
+        {
+            std::snprintf(status, sizeof(status), "%s S:%d %s", zebra.label(),
+                          steer.angle(), drive.moving() ? "RUN" : "STP");
+        }
         static int status_div = 0;
         if (status_div == 0)
         {
@@ -186,7 +205,7 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
             // 停车时显示对准数据，起步后继续使用原状态栏。
             char align_status[48];
             const char* screen_status = status;
-            if (!drive.moving())
+            if (!drive.moving() && !zebra_visible)
             {
                 if (track.valid)
                 {
