@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <opencv2/imgproc.hpp>
 
 extern "C" {
 #include "tinynet.h"
@@ -75,6 +76,7 @@ void Pedestrian::run()
 {
     int clear_count = 0;
     cv::Mat frame;
+    cv::Mat gray;
     for (;;)
     {
         {
@@ -85,8 +87,17 @@ void Pedestrian::run()
             fresh_ = false;
         }
 
-        const float p = !frame.empty() && frame.type() == CV_8UC3
-            ? infer(frame.data, frame.cols, frame.rows, frame.step[0]) : -1.0f;
+        float p = -1.0f;
+        if (!frame.empty() && frame.type() == CV_8UC3)
+        {
+            if constexpr (CAR_PERSON_GRAY)
+            {
+                // 仅处理推理线程的副本，复用原有裁剪、RGB 排列和归一化流程。
+                cv::cvtColor(frame, gray, cv::COLOR_BGR2GRAY);
+                cv::cvtColor(gray, frame, cv::COLOR_GRAY2BGR);
+            }
+            p = infer(frame.data, frame.cols, frame.rows, frame.step[0]);
+        }
         // 有人或无效输入立即等待。只按新推理结果累计无人次数。
         if (p < 0 || p >= CAR_PERSON_THRESHOLD)
         {

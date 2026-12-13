@@ -25,6 +25,7 @@
 
 // ----- 全程行人识别，与斑马线转向独立 -----
 #define CAR_PERSON_ENABLE         0     // 0 关闭推理和自动停车，1 开启
+#define CAR_PERSON_GRAY           1     // 1 灰度复制到三通道，0 使用原始彩色 RGB
 #define CAR_PERSON_THRESHOLD      0.65f // 有人概率达到阈值时停车
 #define CAR_PERSON_CLEAR_FRAMES   3     // 连续无人推理次数，达到后允许恢复
 
