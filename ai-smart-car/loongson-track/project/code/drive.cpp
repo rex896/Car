@@ -16,7 +16,7 @@
 
 /*
  * drive.cpp —— 电机闭环（速度环按旧车 10ms 线程）
- * 主循环只 update(turn_ratio)；KEY2 / 编码 / PI 在 worker_loop。
+ * 主循环提交差速和斑马线状态；KEY2 / 编码 / PI 在 worker_loop。
  */
 
 namespace
@@ -235,8 +235,7 @@ void Drive::reset_pids()
 /*
  * ========== apply_closed_loop ==========
  * 与旧 motor_run::set_closed_loop 同逻辑：
- * 外轮 = speed_target_；内轮随 |turn_ratio| 降到
- * speed_target_ - (speed_target_ + reverse_inner_) * |ratio|
+ * 外轮取本周期目标，内轮按舵角差速，满舵时到 -reverse_inner_。
  * 小舵角先死区：|ratio|≤CAR_DIFF_DEADZONE → 两轮同速；再线性映射到满差速。
  */
 bool Drive::apply_closed_loop(float turn_ratio)
@@ -262,12 +261,15 @@ bool Drive::apply_closed_loop(float turn_ratio)
     }
     const float ratio_abs = std::abs(turn_ratio);
 
+    // 两轮共用同一档基准，原目标低于斑马线限速时不提速。
+    const int target_speed = zebra_visible_.load()
+        ? std::min(speed_target_, CAR_ZEBRA_SPEED) : speed_target_;
     const int inner_target = static_cast<int>(std::lround(
-        speed_target_ - (speed_target_ + reverse_inner_) * ratio_abs));
+        target_speed - (target_speed + reverse_inner_) * ratio_abs));
 
     const int targets[2] = {
-        turn_ratio > 0.0f ? inner_target : speed_target_,
-        turn_ratio < 0.0f ? inner_target : speed_target_
+        turn_ratio > 0.0f ? inner_target : target_speed,
+        turn_ratio < 0.0f ? inner_target : target_speed
     };
 
     // #region agent log
@@ -495,6 +497,7 @@ bool Drive::start(int speed_target, int reverse_inner, const Pedestrian* pedestr
     key_prev_sample_ = true;
     key_samples_ = 0;
     moving_.store(false);
+    zebra_visible_.store(false);
     turn_ratio_.store(0.0f);
 
     running_.store(true);
@@ -524,12 +527,13 @@ void Drive::stop()
     }
 }
 
-void Drive::update(float turn_ratio)
+void Drive::update(float turn_ratio, bool zebra_visible)
 {
-    // 主循环只投递差速比；真正 PI 在 10ms 线程里
+    // 主循环投递限速状态和差速比，PI 在 10ms 线程里执行。
     if (!running_.load())
     {
         return;
     }
+    zebra_visible_.store(zebra_visible);
     turn_ratio_.store(std::clamp(turn_ratio, -1.0f, 1.0f));
 }

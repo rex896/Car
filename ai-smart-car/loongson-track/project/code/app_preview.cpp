@@ -133,7 +133,9 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
             steer.update(track);
             if (stripe_row < 0 && track.valid) zebra.remember(steer.angle());
         }
-        drive.update(steer.turn_ratio());
+        // 远处首次见条纹就减速，保持到斑马线恢复阶段结束。
+        const bool zebra_visible = stripe_row >= 0 || zebra.holding();
+        drive.update(steer.turn_ratio(), zebra_visible);
 
         // #region agent log
         {
@@ -193,7 +195,6 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
                       learning ? "LRN" : (track.valid ? "OK" : "NO"),
                       drive.moving() ? "RUN" : "STP");
 
-        const bool zebra_visible = stripe_row >= 0 || zebra.holding();
         if (zebra_visible)
         {
             std::snprintf(status, sizeof(status), "%s S:%d %s", zebra.label(),

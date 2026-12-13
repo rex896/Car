@@ -18,15 +18,16 @@
 #define CAR_GRAY_BLUR_KSIZE       3     // 灰度模糊核 3/5；0=关
 
 // ----- 直道斑马线，图像坐标从上往下增大 -----
+#define CAR_ZEBRA_SPEED           100   // 斑马线闭环速度上限，编码器计数/约 10 ms
 #define CAR_ZEBRA_STRIPES         3     // 每行至少 3 根完整黑条（6 次跳变）
 #define CAR_ZEBRA_ROWS            4     // 连续符合的行数
 #define CAR_ZEBRA_NEAR_ROW        95    // 条纹到过此行后，双边不足时延长恢复确认
 #define CAR_ZEBRA_CLEAR_FRAMES    3     // 退出前连续确认的无条纹帧数
 
 // ----- 全程行人识别，与斑马线转向独立 -----
-#define CAR_PERSON_ENABLE         0     // 0 关闭推理和自动停车，1 开启
+#define CAR_PERSON_ENABLE         1     // 0 关闭推理和自动停车，1 开启
 #define CAR_PERSON_GRAY           1     // 1 灰度复制到三通道，0 使用原始彩色 RGB
-#define CAR_PERSON_THRESHOLD      0.65f // 有人概率达到阈值时停车
+#define CAR_PERSON_THRESHOLD      0.50f // 有人概率达到阈值时停车
 #define CAR_PERSON_CLEAR_FRAMES   3     // 连续无人推理次数，达到后允许恢复
 
 // ----- 黄框填蓝底（1=开，0=整模块跳过）-----
