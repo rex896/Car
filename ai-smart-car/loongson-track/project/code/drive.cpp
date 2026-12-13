@@ -15,7 +15,7 @@
 
 /*
  * drive.cpp —— 电机闭环（速度环按旧车 10ms 线程）
- * 主循环提交直弯目标和差速比；KEY2 / 编码 / PI 在 worker_loop。
+ * 主循环只 update(turn_ratio)；KEY2 / 编码 / PI 在 worker_loop。
  */
 
 namespace
@@ -234,11 +234,11 @@ void Drive::reset_pids()
 /*
  * ========== apply_closed_loop ==========
  * 与旧 motor_run::set_closed_loop 同逻辑：
- * 外轮 = target_speed；内轮随 |turn_ratio| 降到
- * target_speed - (target_speed + reverse_inner_) * |ratio|
+ * 外轮 = speed_target_；内轮随 |turn_ratio| 降到
+ * speed_target_ - (speed_target_ + reverse_inner_) * |ratio|
  * 小舵角先死区：|ratio|≤CAR_DIFF_DEADZONE → 两轮同速；再线性映射到满差速。
  */
-bool Drive::apply_closed_loop(float turn_ratio, int target_speed)
+bool Drive::apply_closed_loop(float turn_ratio)
 {
     turn_ratio = std::clamp(turn_ratio, -1.0f, 1.0f);
     // #region agent log
@@ -262,11 +262,11 @@ bool Drive::apply_closed_loop(float turn_ratio, int target_speed)
     const float ratio_abs = std::abs(turn_ratio);
 
     const int inner_target = static_cast<int>(std::lround(
-        target_speed - (target_speed + reverse_inner_) * ratio_abs));
+        speed_target_ - (speed_target_ + reverse_inner_) * ratio_abs));
 
     const int targets[2] = {
-        turn_ratio > 0.0f ? inner_target : target_speed,
-        turn_ratio < 0.0f ? inner_target : target_speed
+        turn_ratio > 0.0f ? inner_target : speed_target_,
+        turn_ratio < 0.0f ? inner_target : speed_target_
     };
 
     // #region agent log
@@ -427,11 +427,9 @@ void Drive::worker_loop()
 
         if (next)
         {
-            // 同一周期两轮使用同一档目标，切档时保留 PI 历史。
-            const int target_speed = speed_target_.load();
-            if (target_speed > 0)
+            if (speed_target_ > 0)
             {
-                if (!apply_closed_loop(turn_ratio_.load(), target_speed))
+                if (!apply_closed_loop(turn_ratio_.load()))
                 {
                     std::fputs("闭环输出失败，停车。\n", stderr);
                     set_drive_open(false);
@@ -499,8 +497,9 @@ bool Drive::start(int speed_target, int reverse_inner)
     running_.store(true);
     worker_ = std::thread(&Drive::worker_loop, this);
 
-    std::printf("电机已启动：10ms 速度环，初始目标 %d，KEY2 启停，满舵内轮→%d。\n",
-                speed_target, -reverse_inner_);
+    std::printf("电机已启动：10ms 速度环，目标 %d，KEY2 启停，满舵内轮→%d。\n",
+                speed_target_,
+                speed_target_ - (speed_target_ + reverse_inner_));
     return true;
 }
 
@@ -522,13 +521,12 @@ void Drive::stop()
     }
 }
 
-void Drive::update(float turn_ratio, int target_speed)
+void Drive::update(float turn_ratio)
 {
-    // 主循环只投递目标，K2 启停与 PI 仍由 10 ms 线程处理。
+    // 主循环只投递差速比；真正 PI 在 10ms 线程里
     if (!running_.load())
     {
         return;
     }
     turn_ratio_.store(std::clamp(turn_ratio, -1.0f, 1.0f));
-    if (target_speed > 0) speed_target_.store(target_speed);
 }

@@ -10,7 +10,7 @@
 
 /*
  * ========== 模块：Drive（电机闭环，对齐旧车节奏）==========
- * 主循环：update 提交差速和直弯速度目标。
+ * 主循环：update(turn_ratio) 只更新差速指令。
  * 后台线程：每 10ms 做 KEY2 / 采编码 / PI / 写 PWM（和旧 motor_run 一样）。
  */
 class Drive
@@ -24,8 +24,8 @@ public:
     bool start(int speed_target = CAR_SPEED_TARGET_DEFAULT, int reverse_inner = 0);
     void stop();  // 停线程 → 停车 → 关文件
 
-    // 新目标为正时更新闭环速度，省略时沿用当前目标。
-    void update(float turn_ratio, int target_speed = -1);
+    // 主循环每帧调用：只把舵机差速比交给速度环线程
+    void update(float turn_ratio);
 
     bool active() const { return running_.load(); }
     bool moving() const { return moving_.load(); }
@@ -56,14 +56,14 @@ private:
     bool set_drive_open(bool enabled);
     bool sample_encoders();
     void reset_pids();
-    bool apply_closed_loop(float turn_ratio, int target_speed);  // 旧车同款差速
+    bool apply_closed_loop(float turn_ratio);  // 旧车同款差速
     void release_all();
     void worker_loop();  // 10ms：KEY2 + 编码 + PI
 
     Channel channels_[2];
     int key_fd_ = -1;
     int lock_fd_ = -1;
-    std::atomic<int> speed_target_{0};  // 主循环写入，10 ms 速度环读取
+    int speed_target_ = 0;
     int reverse_inner_ = 0;
 
     // KEY2 消抖（只在 worker 里用）
