@@ -21,7 +21,7 @@ constexpr int learning_frames = 3;              // 连续稳定几帧才写入 l
 constexpr int learning_width_tolerance = 4;     // 同行跨帧宽度容差（像素）
 constexpr int learning_center_limit = 18;       // 标定时中线离画面中心不超过此值
 constexpr int learning_center_span = 8;         // 前瞻带内中线左右摆动不超过此值
-constexpr int learning_min_rows = 20;           // 学宽用近端这么多行；双边够数且够直才写入
+constexpr int learning_min_rows = 20;           // 近端判直所需双边行数，与逐行学宽范围分开
 
 // 像素坐标；x/y 为 -1 表示无效
 struct Point
@@ -41,12 +41,6 @@ struct EdgeWindow
     {
         first = std::max(first, center - radius);  // 左端不能小于 center-radius
         last = std::min(last, center + radius);      // 右端不能大于 center+radius
-    }
-
-    // x 是否落在窗口内
-    bool contains(int x) const
-    {
-        return x >= first && x <= last;
     }
 };
 
@@ -118,101 +112,99 @@ Point find_seed(const std::uint8_t* gray, const std::uint8_t* binary,
     return seed;
 }
 
-// 当前交界是否仍像真边（窗内 + 对比度够）
-bool matches_edge(const std::uint8_t* gray_line, int width, int transition,
-                  int outward, const EdgeWindow& window)
+// 沿白道内沿绕行。back 是紧邻当前点的外侧黑点，左右边按相反方向绕邻域。
+// 允许同一行横走和局部向下折返，不将断开后的新起点拼成一条边。
+bool next_boundary(const std::uint8_t* binary, int width, int height, int far_row,
+                   int outward, Point& point, Point& back)
 {
-    if (!window.contains(transition))           // 跑出允许范围
+    constexpr Point offsets[] = {
+        {1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}
+    };
+    int start = 0;
+    while (start < 8 && (point.x + offsets[start].x != back.x ||
+                         point.y + offsets[start].y != back.y))
     {
-        return false;
+        ++start;
     }
-    // 交界及左右各一列，有一个对比度够就行
-    const int c0 = edge_contrast(gray_line, width, transition - 1, outward);
-    const int c1 = edge_contrast(gray_line, width, transition, outward);
-    const int c2 = edge_contrast(gray_line, width, transition + 1, outward);
-    return std::max(c0, std::max(c1, c2)) > min_contrast;
+    if (start == 8) return false;
+
+    for (int i = 1; i < 8; ++i)
+    {
+        const auto& step = offsets[(start - outward * i + 8) % 8];
+        const Point next{point.x + step.x, point.y + step.y};
+        if (next.x < 0 || next.x >= width || next.y < far_row || next.y >= height)
+        {
+            return false;
+        }
+        if (binary[next.y * width + next.x])
+        {
+            point = next;
+            return true;
+        }
+        back = next;
+    }
+    return false;
 }
 
-/*
- * 八邻域沿轮廓往上爬。
- * outward=+1 写 rows[].right；-1 写 rows[].left。
- * TrackRow::*edge 是成员指针，用来选择写 left 还是 right。
- */
+// 斜边接近水平时，左右灰度差会减小，补查上暗下亮的纵向灰度差。
+bool strong_edge(const std::uint8_t* gray, int width, int height, Point point, int outward)
+{
+    const int transition = point.x + (outward > 0 ? 1 : 0);
+    const auto* line = gray + point.y * width;
+    for (int dx = -1; dx <= 1; ++dx)
+    {
+        if (edge_contrast(line, width, transition + dx, outward) > min_contrast)
+            return true;
+    }
+    if (point.y < sample_width || point.y + sample_width > height) return false;
+    int contrast = 0;
+    for (int i = 0; i < sample_width; ++i)
+        contrast += line[point.x + i * width] - line[point.x - (i + 1) * width];
+    return contrast > min_contrast;
+}
+
 void follow_edge(const std::uint8_t* gray, const std::uint8_t* binary,
                  int width, int height, int far_row, int outward, int TrackRow::*edge,
-                 TrackRow* rows)
+                 TrackRow* rows, std::vector<EdgePoint>* contour)
 {
-    // 绕当前点的 8 个邻居偏移；顺序让“更靠上”的优先
-    const Point neighbors[] = {
-        {0, 1}, {outward, 1}, {outward, 0}, {outward, -1},
-        {0, -1}, {-outward, -1}, {-outward, 0}, {-outward, 1}
-    };
-    Point point;       // 当前黑点
-    Point previous;    // 上一步（防来回抖）
-    Point last_edge;   // 上一行成功写入的边
-    int row = height - 2;  // 从近处往远爬
-
-    for (int step = 0; row >= far_row && step < height * 3; ++step)
+    if (contour) contour->clear();
+    Point last_edge;
+    int row = height - 2;
+    // 限制闭合噪点和反复重找的最大工作量。
+    int budget = 4 * (width + height);
+    while (row >= far_row && budget > 0)
     {
         const auto window = search_window_at_row(width, row, outward, last_edge);
-        const int transition = outward < 0 ? point.x + 1 : point.x;  // 交界列
-
-        // 没点，或本行点已不像边 → 重新定点
-        if (point.x < 0 ||
-            (point.y == row &&
-             !matches_edge(gray + row * width, width, transition, outward, window)))
+        Point back = find_seed(gray, binary, width, row, outward, window);
+        if (back.x < 0)
         {
-            point = find_seed(gray, binary, width, row, outward, window);
-            previous = {};
-            if (point.x < 0)                    // 这行找不到起点
-            {
-                --row;
-                continue;
-            }
-        }
-
-        // 点落在本行 → 写入 left/right，准备上一行
-        if (point.y == row)
-        {
-            rows[row].*edge = point.x - outward;  // 写成边线 x
-            last_edge = {outward < 0 ? point.x + 1 : point.x, row};
             --row;
-        }
-
-        if (point.x < 1 || point.x >= width - 1)  // 贴边无法再扩邻居
-        {
-            point = {};
             continue;
         }
 
-        // 在 8 邻域找：黑点旁是白点，且 y 更小（更靠画面上方）
-        Point best{-1, height};
-        for (int i = 0; i < 8; ++i)
+        Point point{back.x - outward, row};
+        const Point start = point;
+        bool first = true;
+        int weak_steps = 0;
+        while (budget-- > 0)
         {
-            const Point black{point.x + neighbors[i].x, point.y + neighbors[i].y};
-            const Point white{point.x + neighbors[(i + 1) % 8].x,
-                              point.y + neighbors[(i + 1) % 8].y};
-            // 黑点和白点都要在画面内，确认后才能读二值图。
-            if (black.y > point.y || black.y < far_row || black.y >= height ||
-                black.x < 0 || black.x >= width ||
-                white.x < 0 || white.x >= width ||
-                white.y < 0 || white.y >= height)
+            if (point.x < frame_margin || point.x >= width - frame_margin) break;
+            const bool strong = first || strong_edge(gray, width, height, point, outward);
+            if (strong) weak_steps = 0;
+            else if (++weak_steps > sample_width) break;
+
+            if (contour) contour->push_back({point.x, point.y, first});
+            first = false;
+            // 只取第一次到达的可信行点，横走或回折时不覆盖已有的转向数据。
+            if (point.y <= row && strong)
             {
-                continue;
+                rows[point.y].*edge = point.x;
+                last_edge = {point.x + (outward > 0 ? 1 : 0), point.y};
+                row = point.y - 1;
             }
-            if (black.x == previous.x && black.y == previous.y)  // 别退回上一步
-            {
-                continue;
-            }
-            if (!binary[black.y * width + black.x] &&             // 黑
-                binary[white.y * width + white.x] &&               // 旁白
-                black.y < best.y)                                 // 更靠上
-            {
-                best = black;
-            }
+            if (!next_boundary(binary, width, height, far_row, outward, point, back)) break;
+            if (point.x == start.x && point.y == start.y) break;
         }
-        previous = point;
-        point = best;  // 可能无效，下轮会重新 find_seed
     }
 }
 
@@ -254,7 +246,7 @@ bool looks_straight(const TrackRow* rows, int width, int far_row, int near_row)
 
 /*
  * ========== learn_widths ==========
- * 只用画面最靠下的 learning_min_rows 行判定/写入赛宽（近端更稳，远段常凑不满双边）。
+ * 近端 20 行确认直道；向远处逐行学习，每行独立记全宽，补线时再取半宽。
  * 连续 learning_frames 帧差不多才冻结；widths[] 跨帧保留，学成后不改。
  */
 void learn_widths(const TrackRow* rows, TrackWidth* widths, int width, int height)
@@ -263,14 +255,17 @@ void learn_widths(const TrackRow* rows, TrackWidth* widths, int width, int heigh
     const int band_first =
         std::max(0, band_last - learning_min_rows + 1);  // 近处 20 行
     const bool straight = looks_straight(rows, width, band_first, band_last);
-    for (int y = band_first; y <= band_last; ++y)
+    // 远处提前入弯时，不把偏离直道中心的双边冻结进宽度表。
+    const int center = (width - 1) / 2;
+    for (int y = 0; y <= band_last; ++y)
     {
         auto& memory = widths[y];
         if (memory.learned > 0)
         {
             continue;  // 这行已经标定成功，不再改
         }
-        if (!straight || !has_pair(rows[y]))
+        if (!straight || !has_pair(rows[y]) ||
+            std::abs((rows[y].left + rows[y].right) / 2 - center) > learning_center_limit)
         {
             memory.stable_frames = 0;  // 弯道或没双边：打断连续计数
             continue;
@@ -297,7 +292,7 @@ void learn_widths(const TrackRow* rows, TrackWidth* widths, int width, int heigh
 
 TrackResult find_track(const std::uint8_t* gray, std::uint8_t* binary,
                        int width, int height, TrackRow* rows, TrackWidth* widths,
-                       const std::uint8_t* roadside, bool allow_learn)
+                       const std::uint8_t* roadside, bool allow_learn, TrackContours* contours)
 {
     (void)roadside;  // 蓝底以后再加
 
@@ -336,10 +331,12 @@ TrackResult find_track(const std::uint8_t* gray, std::uint8_t* binary,
     }
 
     // ----- 先爬右边，再爬左边 -----
-    follow_edge(gray, binary, width, height, far_row, 1, &TrackRow::right, rows);
-    follow_edge(gray, binary, width, height, far_row, -1, &TrackRow::left, rows);
+    follow_edge(gray, binary, width, height, far_row, 1, &TrackRow::right, rows,
+                contours ? &contours->right : nullptr);
+    follow_edge(gray, binary, width, height, far_row, -1, &TrackRow::left, rows,
+                contours ? &contours->left : nullptr);
 
-    // ----- 仅 KEY1 按住时学宽；松开保持已学结果 -----
+    // ----- 允许学宽时自动判直，已学各行保持到本次程序结束 -----
     if (allow_learn)
     {
         learn_widths(rows, widths, width, height);

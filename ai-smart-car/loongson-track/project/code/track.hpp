@@ -1,8 +1,23 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 #include "car_config.h"
+
+// 按八邻域行走顺序存白道内沿。同一行可以有多个点，断开重找时标记新段。
+struct EdgePoint
+{
+    int x;
+    int y;
+    bool segment_start;
+};
+
+struct TrackContours
+{
+    std::vector<EdgePoint> left;
+    std::vector<EdgePoint> right;
+};
 
 // 每一行的搜边结果。没有边时保持 -1。
 struct TrackRow
@@ -34,4 +49,4 @@ struct TrackWidth
 TrackResult find_track(const std::uint8_t* gray, std::uint8_t* binary,
                        int width, int height, TrackRow* rows, TrackWidth* widths,
                        const std::uint8_t* roadside = nullptr,
-                       bool allow_learn = true);
+                       bool allow_learn = true, TrackContours* contours = nullptr);

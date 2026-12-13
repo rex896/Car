@@ -83,6 +83,7 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
     cv::Mat roadside;
     YellowFill yellow_fill;
     TrackRow rows[CAR_IMG_H];
+    TrackContours contours;  // 跨帧复用点链缓冲
     TrackWidth widths[CAR_IMG_H] = {};  // 跨帧保留学宽
 
     Steer steer;
@@ -114,7 +115,7 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
             CAR_IMG_W, CAR_IMG_H,
             rows, widths,
             roadside.empty() ? nullptr : roadside.ptr<std::uint8_t>(),
-            true);
+            true, &contours);
 
         steer.update(track);
         drive.update(steer.turn_ratio());
@@ -159,6 +160,11 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
                          cv::Scalar(RGB565_YELLOW), 1, cv::LINE_8);
             }
         }
+        // 先画完整轮廓，再叠加逐行中线。断段之间不连线。
+        for (const auto& point : contours.left)
+            preview.at<std::uint16_t>(point.y, point.x) = RGB565_RED;
+        for (const auto& point : contours.right)
+            preview.at<std::uint16_t>(point.y, point.x) = RGB565_CYAN;
         vision_draw_track(preview.ptr<std::uint16_t>(),
                           CAR_IMG_W, CAR_IMG_H, rows);
 
