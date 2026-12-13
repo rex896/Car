@@ -84,6 +84,7 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
     cv::Mat roadside;
     YellowFill yellow_fill;
     Zebra zebra;
+    RoadSpeed road_speed;
     TrackRow rows[CAR_IMG_H];
     TrackContours contours;  // 跨帧复用点链缓冲
     TrackWidth widths[CAR_IMG_H] = {};  // 跨帧保留学宽
@@ -131,7 +132,9 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
             steer.update(track);
             if (stripe_row < 0 && track.valid) zebra.remember(steer.angle());
         }
-        drive.update(steer.turn_ratio());
+        const bool zebra_visible = stripe_row >= 0 || zebra.holding();
+        road_speed.update(track.bend_px, zebra_visible);
+        drive.update(steer.turn_ratio(), road_speed.target());
 
         // #region agent log
         {
@@ -191,7 +194,6 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
                       learning ? "LRN" : (track.valid ? "OK" : "NO"),
                       drive.moving() ? "RUN" : "STP");
 
-        const bool zebra_visible = stripe_row >= 0 || zebra.holding();
         if (zebra_visible)
         {
             std::snprintf(status, sizeof(status), "%s S:%d %s", zebra.label(),
@@ -219,6 +221,13 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
                 }
                 screen_status = align_status;
             }
+            else if (!zebra_visible)
+            {
+                // V 是差速分配前的目标计数，B 为直弯判定值，缺段时显示 -1。
+                std::snprintf(align_status, sizeof(align_status), "%s V:%d B:%.1f",
+                              road_speed.label(), road_speed.target(), track.bend_px);
+                screen_status = align_status;
+            }
             draw_status(canvas, status_mask, status_y, image_area.x + 4, screen_status);
         }
         if (++status_div >= CAR_STATUS_EVERY_N)
@@ -232,7 +241,8 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
         if (++log_div >= 20)
         {
             log_div = 0;
-            std::puts(status);
+            std::printf("%s %s V:%d B:%.1f\n", status, road_speed.label(),
+                        road_speed.target(), track.bend_px);
             std::fflush(stdout);
         }
     }

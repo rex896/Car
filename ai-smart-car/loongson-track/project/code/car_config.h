@@ -50,7 +50,13 @@
 
 // ----- 电机 HIP4082：1=左 2=右；编码器符号左+ 右- -----
 #define CAR_DUTY_PERCENT          40
-#define CAR_SPEED_TARGET_DEFAULT  200 // 计数 / 约 10ms
+// 直弯两档闭环目标，单位为每轮编码器计数/约 10 ms。两档设相同可固定速度。
+#define CAR_STRAIGHT_SPEED        400
+#define CAR_CURVE_SPEED           200
+// 前后两段中线均值的横向距离（像素），进入阈值应大于退出阈值。
+#define CAR_CURVE_ENTER           10    // 连续 2 帧大于该值切弯道
+#define CAR_CURVE_EXIT            5     // 连续 3 帧小于该值切直道
+#define CAR_SPEED_TARGET_DEFAULT  CAR_CURVE_SPEED  // 启动时先用低速档
 #define CAR_SPEED_KP              0.2f
 #define CAR_SPEED_KI              0.02f
 // |turn_ratio| 小于此值：两轮同速；超过后从 0 线性拉到满差速

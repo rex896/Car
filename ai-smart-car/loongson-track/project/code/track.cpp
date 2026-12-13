@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <cmath>
 
 /*
  * track.cpp —— 核心循迹 + 学宽/半宽补线
@@ -414,10 +415,41 @@ TrackResult find_track(const std::uint8_t* gray, std::uint8_t* binary,
             const float back_center =
                 0.5f * static_cast<float>(center_sum_twice - front_center_sum_twice) /
                 back_rows;
+            result.bend_px = std::abs(front_center - back_center);
             result.error_px +=
                 CAR_STEER_PREVIEW_GAIN * (front_center - back_center);
         }
         result.valid = true;
     }
     return result;
+}
+
+static_assert(CAR_CURVE_ENTER > CAR_CURVE_EXIT && CAR_CURVE_EXIT > 0,
+              "入弯阈值应大于出弯阈值，且出弯阈值必须为正");
+static_assert(CAR_STRAIGHT_SPEED >= CAR_CURVE_SPEED && CAR_CURVE_SPEED > 0,
+              "直道速度应不低于弯道速度，两档均须为正数");
+
+void RoadSpeed::update(float bend_px, bool zebra_visible)
+{
+    // 过斑马线沿用进线前速度，条纹不能参与直弯判断。
+    if (zebra_visible)
+    {
+        confirmations_ = 0;
+        return;
+    }
+    // 任一段中线不足时用弯道低速，避免把未知方向当成直道加速。
+    if (bend_px < 0.0f)
+    {
+        curve_ = true;
+        confirmations_ = 0;
+        return;
+    }
+
+    const bool switch_requested = curve_ ? bend_px < CAR_CURVE_EXIT : bend_px > CAR_CURVE_ENTER;
+    confirmations_ = switch_requested ? confirmations_ + 1 : 0;
+    if (confirmations_ >= (curve_ ? 3 : 2))
+    {
+        curve_ = !curve_;
+        confirmations_ = 0;
+    }
 }

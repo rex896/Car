@@ -34,6 +34,20 @@ struct TrackResult
     int learned_rows = 0;
     float error_px = 0.0f; // 正：赛道中心偏右
     bool valid = false;
+    float bend_px = -1.0f; // 前后两段中线横向距离，-1 表示缺少有效段
+};
+
+// 每张新图更新一次，直弯判断独立于舵机 PD 和速度环。
+class RoadSpeed
+{
+public:
+    void update(float bend_px, bool zebra_visible);
+    int target() const { return curve_ ? CAR_CURVE_SPEED : CAR_STRAIGHT_SPEED; }
+    const char* label() const { return curve_ ? "CURVE" : "STR"; }
+
+private:
+    bool curve_ = true;
+    int confirmations_ = 0;
 };
 
 // gray/binary：宽*高；rows 至少 CAR_IMG_H 个。
