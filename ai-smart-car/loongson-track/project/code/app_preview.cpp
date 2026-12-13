@@ -12,7 +12,6 @@
 #include "vision.hpp"
 #include "yellow_fill.hpp"
 #include "zebra.hpp"
-#include "pedestrian.hpp"
 #include "zf_common_font.hpp"
 
 namespace
@@ -85,7 +84,6 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
     cv::Mat roadside;
     YellowFill yellow_fill;
     Zebra zebra;
-    Pedestrian pedestrian;
     TrackRow rows[CAR_IMG_H];
     TrackContours contours;  // 跨帧复用点链缓冲
     TrackWidth widths[CAR_IMG_H] = {};  // 跨帧保留学宽
@@ -123,11 +121,7 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
             stripe_row < 0 && !zebra.holding(), &contours);
 
         zebra.update(stripe_row, track);
-        const bool zebra_visible = stripe_row >= 0 || zebra.holding();
-        // 使用彩色原帧，保留人像和颜色。灰度帧缺少模型输入，等待有效帧。
-        const Crossing crossing = pedestrian.update(
-            zebra_visible, stripe_row >= CAR_ZEBRA_NEAR_ROW,
-            frame.type() == CV_8UC3 ? frame.data : nullptr, frame.cols, frame.rows, frame.step[0]);
+        // 行人模型接入点：后续用原始 frame 和条纹位置判断是否停车。
         if (zebra.holding())
         {
             steer.hold_angle(zebra.angle());
@@ -137,7 +131,7 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
             steer.update(track);
             if (stripe_row < 0 && track.valid) zebra.remember(steer.angle());
         }
-        drive.update(steer.turn_ratio(), crossing);
+        drive.update(steer.turn_ratio());
 
         // #region agent log
         {
@@ -197,16 +191,8 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
                       learning ? "LRN" : (track.valid ? "OK" : "NO"),
                       drive.moving() ? "RUN" : "STP");
 
-        if (crossing != Crossing::Normal)
-        {
-            const char* phase = crossing == Crossing::Wait ? "WAIT" : zebra.label();
-            if (pedestrian.probability() < 0)
-                std::snprintf(status, sizeof(status), "WAIT P:--");
-            else
-                std::snprintf(status, sizeof(status), "%s P:%.2f %s", phase,
-                              pedestrian.probability(), drive.moving() ? "RUN" : "STP");
-        }
-        else if (zebra_visible)
+        const bool zebra_visible = stripe_row >= 0 || zebra.holding();
+        if (zebra_visible)
         {
             std::snprintf(status, sizeof(status), "%s S:%d %s", zebra.label(),
                           steer.angle(), drive.moving() ? "RUN" : "STP");
@@ -219,7 +205,7 @@ int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display)
             // 停车时显示对准数据，起步后继续使用原状态栏。
             char align_status[48];
             const char* screen_status = status;
-            if (!drive.moving() && !zebra_visible && crossing == Crossing::Normal)
+            if (!drive.moving() && !zebra_visible)
             {
                 if (track.valid)
                 {
