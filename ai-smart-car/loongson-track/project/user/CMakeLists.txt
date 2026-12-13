@@ -69,6 +69,9 @@ aux_source_directory(../../libraries/zf_device DIR_SRCS)
 aux_source_directory(../../libraries/zf_driver DIR_SRCS)
 aux_source_directory(../../libraries/zf_components/seekfree_assistant DIR_SRCS)
 
+# 仅优化模型卷积，循迹、概率校验和速度环沿用原浮点规则。
+set_source_files_properties(../model/tinynet.c PROPERTIES COMPILE_FLAGS "-funroll-loops -ffast-math")
+
 # 生成可执行文件 & 配置属性
 add_executable(${PROJ_NAME} ${DIR_SRCS})
 set_target_properties(${PROJ_NAME} PROPERTIES

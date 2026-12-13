@@ -238,7 +238,7 @@ void Drive::reset_pids()
  * speed_target_ - (speed_target_ + reverse_inner_) * |ratio|
  * 小舵角先死区：|ratio|≤CAR_DIFF_DEADZONE → 两轮同速；再线性映射到满差速。
  */
-bool Drive::apply_closed_loop(float turn_ratio)
+bool Drive::apply_closed_loop(float turn_ratio, int target_speed)
 {
     turn_ratio = std::clamp(turn_ratio, -1.0f, 1.0f);
     // #region agent log
@@ -262,11 +262,11 @@ bool Drive::apply_closed_loop(float turn_ratio)
     const float ratio_abs = std::abs(turn_ratio);
 
     const int inner_target = static_cast<int>(std::lround(
-        speed_target_ - (speed_target_ + reverse_inner_) * ratio_abs));
+        target_speed - (target_speed + reverse_inner_) * ratio_abs));
 
     const int targets[2] = {
-        turn_ratio > 0.0f ? inner_target : speed_target_,
-        turn_ratio < 0.0f ? inner_target : speed_target_
+        turn_ratio > 0.0f ? inner_target : target_speed,
+        turn_ratio < 0.0f ? inner_target : target_speed
     };
 
     // #region agent log
@@ -370,6 +370,7 @@ void Drive::release_all()
 void Drive::worker_loop()
 {
     auto next_tick = std::chrono::steady_clock::now();
+    bool enabled = false;  // 只有 K2 改变行驶许可。等待中按下 K2 也能取消自动起步。
 
     while (running_.load())
     {
@@ -410,8 +411,9 @@ void Drive::worker_loop()
         }
 
         const bool was_moving = moving_.load();
-        // 丢线不停：只靠 KEY2（你要求删掉丢线停机）
-        const bool next = toggle ? !was_moving : was_moving;
+        if (toggle) enabled = !enabled;
+        const Crossing crossing = crossing_.load();
+        const bool next = enabled && crossing != Crossing::Wait;
 
         if (next != was_moving)
         {
@@ -429,7 +431,9 @@ void Drive::worker_loop()
         {
             if (speed_target_ > 0)
             {
-                if (!apply_closed_loop(turn_ratio_.load()))
+                const int target = crossing == Crossing::Slow
+                    ? std::min(speed_target_, CAR_ZEBRA_SPEED) : speed_target_;
+                if (!apply_closed_loop(turn_ratio_.load(), target))
                 {
                     std::fputs("闭环输出失败，停车。\n", stderr);
                     set_drive_open(false);
@@ -465,6 +469,7 @@ bool Drive::start(int speed_target, int reverse_inner)
         return true;
     }
 
+    crossing_.store(Crossing::Normal);
     speed_target_ = speed_target;
     reverse_inner_ = reverse_inner;
 
@@ -521,12 +526,13 @@ void Drive::stop()
     }
 }
 
-void Drive::update(float turn_ratio)
+void Drive::update(float turn_ratio, Crossing crossing)
 {
-    // 主循环只投递差速比；真正 PI 在 10ms 线程里
+    // 停车和闭环调速都由 10ms 线程执行。
     if (!running_.load())
     {
         return;
     }
     turn_ratio_.store(std::clamp(turn_ratio, -1.0f, 1.0f));
+    crossing_.store(crossing);
 }

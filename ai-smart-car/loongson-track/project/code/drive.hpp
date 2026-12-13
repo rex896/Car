@@ -7,10 +7,11 @@
 
 #include "car_config.h"
 #include "speed_pid.hpp"
+#include "pedestrian.hpp"
 
 /*
  * ========== 模块：Drive（电机闭环，对齐旧车节奏）==========
- * 主循环：update(turn_ratio) 只更新差速指令。
+ * 主循环：update 更新差速和斑马线通行指令。
  * 后台线程：每 10ms 做 KEY2 / 采编码 / PI / 写 PWM（和旧 motor_run 一样）。
  */
 class Drive
@@ -24,8 +25,8 @@ public:
     bool start(int speed_target = CAR_SPEED_TARGET_DEFAULT, int reverse_inner = 0);
     void stop();  // 停线程 → 停车 → 关文件
 
-    // 主循环每帧调用：只把舵机差速比交给速度环线程
-    void update(float turn_ratio);
+    // 视觉线程每帧提交舵角差速比和斑马线通行状态。
+    void update(float turn_ratio, Crossing crossing = Crossing::Normal);
 
     bool active() const { return running_.load(); }
     bool moving() const { return moving_.load(); }
@@ -56,7 +57,7 @@ private:
     bool set_drive_open(bool enabled);
     bool sample_encoders();
     void reset_pids();
-    bool apply_closed_loop(float turn_ratio);  // 旧车同款差速
+    bool apply_closed_loop(float turn_ratio, int target_speed);  // 旧车同款差速
     void release_all();
     void worker_loop();  // 10ms：KEY2 + 编码 + PI
 
@@ -76,6 +77,7 @@ private:
     std::thread worker_;
     std::atomic<bool> running_{false};
     std::atomic<bool> moving_{false};
+    std::atomic<Crossing> crossing_{Crossing::Normal};
     std::atomic<float> turn_ratio_{0.0f};  // 主循环写，worker 读
     std::atomic<int> counts_[2];           // 左右速度（显示用）
     std::atomic<int> pwm_out_[2];          // 左右 PWM 千分制（显示用）

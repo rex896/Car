@@ -23,6 +23,11 @@
 #define CAR_ZEBRA_NEAR_ROW        95    // 条纹到过此行后，双边不足时延长恢复确认
 #define CAR_ZEBRA_CLEAR_FRAMES    3     // 退出前连续确认的无条纹帧数
 
+// ----- 斑马线行人分类，仅在斑马线和等人期间推理 -----
+#define CAR_PERSON_ENABLE         1     // 0 恢复原斑马线直行，1 开启识别和让行
+#define CAR_PERSON_THRESHOLD      0.65f // 有人概率达到此值即停车
+#define CAR_ZEBRA_SPEED           80    // 斑马线闭环目标上限，编码器计数/约 10 ms
+
 // ----- 黄框填蓝底（1=开，0=整模块跳过）-----
 #define CAR_YELLOW_FILL           0
 // HSV 抄旧车；现场偏色再调
