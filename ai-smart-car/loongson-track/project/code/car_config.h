@@ -10,7 +10,7 @@
 #define CAR_TRACK_FAR_PCT         0
 // 转向/前瞻从这行%往下用；越小看得越远（70≈第85行起，50≈第61行起）
 #define CAR_TRACK_NEAR_PCT        50
-#define CAR_STEER_PREVIEW_GAIN    1.0f  // 弯道前瞻：近端前半-后半中线差的增益；直道≈0
+#define CAR_STEER_PREVIEW_GAIN    0.7f  // 弯道前瞻：近端前半-后半中线差的增益；直道≈0
 #define CAR_MIN_PATH_ROWS         8
 // 二值化前：赛道偏黑时加大 C / 模糊核；边糊了就减小
 #define CAR_THRESH_BLOCK          21    // 自适应邻域，必须奇数
@@ -27,7 +27,7 @@
 // ----- 全程行人识别，与斑马线转向独立 -----
 #define CAR_PERSON_ENABLE         1     // 0 关闭推理和自动停车，1 开启
 #define CAR_PERSON_GRAY           1     // 1 灰度复制到三通道，0 使用原始彩色 RGB
-#define CAR_PERSON_THRESHOLD      0.50f // 有人概率达到阈值时停车
+#define CAR_PERSON_THRESHOLD      0.70f // 有人概率达到阈值时停车
 #define CAR_PERSON_CLEAR_FRAMES   3     // 连续无人推理次数，达到后允许恢复
 
 // ----- 黄框填蓝底（1=开，0=整模块跳过）-----
