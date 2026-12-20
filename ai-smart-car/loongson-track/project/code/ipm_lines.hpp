@@ -9,7 +9,8 @@
 namespace ipm
 {
 constexpr float half_width = 14.55f; // 当前地图直道实测 W=29.1 px，单边沿法线向内偏移半宽
-constexpr int target_row = 44;     // 前瞻行，减小看得更远
+constexpr int target_row = 44;     // 正常前瞻行，减小看得更远
+constexpr int fallback_rows = 5;   // 急弯取最近连续段的前几行，避免整段平均拉直弯道
 constexpr int display_every = 4;   // 每处理几帧刷新一次 IPS
 constexpr int width = 160, height = 100;
 constexpr float axis = 79.5f;
@@ -34,6 +35,43 @@ inline Point project(float x, float y)
 }
 
 using Rows = std::array<float, height>;
+
+inline Point select_target(const Rows& center)
+{
+    constexpr int min_hits = 3;
+    static_assert(target_row >= 0 && target_row < height, "前瞻行必须在俯视图内");
+    static_assert(fallback_rows >= min_hits, "急弯前瞻至少需要 3 行");
+    float sum = 0;
+    int hits = 0;
+    for (int y = std::max(0, target_row - 4); y <= std::min(height - 1, target_row + 4); ++y)
+    {
+        if (center[y] < 0) continue;
+        sum += center[y];
+        ++hits;
+    }
+    if (hits >= min_hits) return {sum / hits, float(target_row)};
+
+    // 急弯中线可能只在画面下方。从前瞻行往车头找，断行就重新计数。
+    // 至少连续 3 行才可信，黄点画在实际取样段的中央。
+    for (int y = target_row; y < height; )
+    {
+        if (center[y] < 0)
+        {
+            ++y;
+            continue;
+        }
+        const int first = y;
+        sum = 0;
+        while (y < height && y - first < fallback_rows && center[y] >= 0)
+        {
+            sum += center[y];
+            ++y;
+        }
+        const int count = y - first;
+        if (count >= min_hits) return {sum / count, (first + y - 1) * 0.5f};
+    }
+    return {};
+}
 
 struct Side
 {
@@ -110,11 +148,8 @@ public:
         trace(contours.left, left, 1);
         trace(contours.right, right, -1);
         center.fill(-1);
-        target = {};
         Rows widths{};
         int samples = 0;
-        float sum = 0;
-        int hits = 0;
         for (int y = 0; y < height; ++y)
         {
             const float l = left.edge[y], r = right.edge[y];
@@ -126,17 +161,11 @@ public:
             }
             else if (a >= 0 && b >= 0) center[y] = (a + b) * 0.5f;
             else center[y] = std::max(a, b);
-
-            if (std::abs(y - target_row) <= 4 && center[y] >= 0)
-            {
-                sum += center[y];
-                ++hits;
-            }
         }
         // W 仅供在直道上核对全宽，弯道和斑马线测值不写回参数。
         std::sort(widths.begin(), widths.begin() + samples);
         measured_width = samples >= 5 ? widths[samples / 2] : 0;
-        if (hits >= 3) target = {sum / hits, float(target_row)};
+        target = select_target(center);
     }
 };
 }

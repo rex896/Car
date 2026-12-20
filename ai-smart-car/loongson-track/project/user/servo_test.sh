@@ -7,8 +7,7 @@ preview_mode=
 preview=/root/rex-track-preview
 case "${1:-}" in
     # 单独部署联调程序，避免旧版忽略新参数后进入常规电机流程。
-    --ipm-drive) preview_mode=--ipm-drive; preview=/root/rex-ipm-v4 ;;
-    --ipm-follow) preview_mode=--ipm-follow; preview=/root/rex-ipm-v3 ;;
+    --ipm-drive|--ipm-follow) preview_mode=$1; preview=/root/rex-ipm-v4.1 ;;
     --follow) preview_mode=--steer ;;
     --drive) preview_mode=--drive ;;
 esac
