@@ -1,0 +1,213 @@
+#pragma once
+
+#include "ipm_lines.hpp"
+
+namespace ipm
+{
+// Crosswalk 左环：顺向驶过第一个开口，沿岛内沿左转；绕回交汇处靠右边出环。
+// 所有判据使用俯视图坐标，行号越小越远。只读实测边线，不用辅助线判状态。
+class Roundabout
+{
+    static constexpr int confirm_frames = 3; // 连续帧确认，防止单帧丢边切换
+    static constexpr int extra_width = 7;    // 开口比直道多出的宽度（像素）
+    static constexpr int straight_rows = 24; // 拟合右直边所需的支持行数
+    static constexpr int wide_rows = 5;      // 确认左侧开口所需加宽行数
+    static constexpr int straight_span = 8;  // 右边线远近横向差上限（像素）
+
+    // 本图只有左环。两段急弯间要先看到弧度变缓，防止在环背面误出。
+    enum class Stage { Road, Approach, Ready, Enter, First, Back, Return, Exit };
+    Stage stage_ = Stage::Road;
+    int streak_ = 0;
+
+    struct Shape
+    {
+        static constexpr int far_row = 23;
+        static constexpr int near_row = 58;
+        float far_x, near_x;
+        int paired = 0;  // 近处接近正常赛宽的双边行
+        int bend = 0;    // 外沿相对近端明显左弯的行
+        int distant = 0; // 环背部内沿偶尔出框，外沿会重新延伸到远处
+        int straight = 0;
+        int wide = 0;
+
+        // 用两段右边线估计主路方向，剔除爬边折返到左侧的点。
+        static float mean_right(const Rows& edge, int middle)
+        {
+            float sum = 0;
+            int count = 0;
+            for (int y = middle - 6; y <= middle + 6; ++y)
+            {
+                if (edge[y] < axis - 4 || edge[y] > axis + 35) continue;
+                sum += edge[y];
+                ++count;
+            }
+            return count >= 4 ? sum / count : -1;
+        }
+
+        float rail(int y) const
+        {
+            return far_x + (near_x - far_x) * (y - far_row) / (near_row - far_row);
+        }
+
+        explicit Shape(const Preview& path)
+            : far_x(mean_right(path.right.edge, far_row)), near_x(mean_right(path.right.edge, near_row))
+        {
+            const bool aligned = far_x >= 0 && near_x >= 0 &&
+                                 std::abs(near_x - far_x) <= straight_span;
+            for (int y = 15; y <= 66; ++y)
+            {
+                const float l = path.left.edge[y], r = path.right.edge[y];
+                if (y >= 42 && l >= 0 && std::abs(r - l - 2 * half_width) < 6) ++paired;
+                if (y >= 30 && y <= 55 && r >= 0 && r < std::max(near_x - 15, axis - 10)) ++bend;
+                if (y <= 32 && r >= axis - 32 && r <= axis + 32) ++distant;
+                if (!aligned) continue;
+                if (std::abs(rail(y) - r) <= 2) ++straight;
+                if (l >= 0 && rail(y) - l > 2 * half_width + extra_width) ++wide;
+            }
+        }
+
+        bool main_road() const { return straight >= straight_rows; }
+        bool opening() const { return main_road() && wide >= wide_rows; }
+        bool sharp() const { return bend >= 4 && paired < 6; }
+
+        // 车头略偏时内沿可能始终不入画，允许用延伸到远处的缓弯外沿确认环背。
+        bool at_back() const
+        {
+            return paired >= 10 ||
+                   (distant >= 7 && near_x >= 0 && near_x < axis + 3 && bend <= 8);
+        }
+
+        bool second_bend() const
+        {
+            return sharp() && (near_x >= axis + 5 || distant < 6 || bend > 8);
+        }
+    };
+
+    void confirm(bool seen, Stage next)
+    {
+        streak_ = seen ? streak_ + 1 : 0;
+        if (streak_ >= confirm_frames)
+        {
+            stage_ = next;
+            streak_ = 0;
+        }
+    }
+
+    // 第二个弯能看到交汇处的另一段直道。远点突然指向右方时，
+    // 从车头附近沿右边补出的中线往前取，跳过间隔大的孤点。
+    static Point near_turn(const Rows& offset)
+    {
+        float sum_x = 0, sum_y = 0;
+        int count = 0, last = -1;
+        for (int y = 72; y >= 52; --y)
+        {
+            if (offset[y] < 0) continue;
+            if (last >= 0 && (last - y > 4 || std::abs(offset[last] - offset[y]) > 8))
+            {
+                if (count >= 3) break;
+                count = 0;
+                sum_x = sum_y = 0;
+            }
+            last = y;
+            sum_x += offset[y];
+            sum_y += y;
+            ++count;
+        }
+        if (count >= 3) return {sum_x / count, sum_y / count};
+        return {};
+    }
+
+    void advance(const Shape& s)
+    {
+        switch (stage_)
+        {
+        case Stage::Road:
+            confirm(s.opening(), Stage::Approach);
+            break;
+        case Stage::Approach:
+            // 两个开口间有一段正常宽度，先等第一个开口移出。
+            confirm(s.main_road() && s.paired >= 10 && s.wide < wide_rows - 1, Stage::Ready);
+            break;
+        case Stage::Ready:
+            confirm(s.opening(), Stage::Enter);
+            break;
+        case Stage::Enter:
+            confirm(s.sharp(), Stage::First);
+            break;
+        case Stage::First:
+            confirm(s.at_back(), Stage::Back);
+            break;
+        case Stage::Back:
+            // 椭圆背面也会显得很宽，经过第二个急弯后才允许出环。
+            confirm(s.second_bend(), Stage::Return);
+            break;
+        case Stage::Return:
+            confirm(s.main_road() && (s.wide >= wide_rows || s.paired < 6), Stage::Exit);
+            break;
+        case Stage::Exit:
+            confirm(s.paired >= 12 && !s.opening(), Stage::Road);
+            break;
+        }
+    }
+
+public:
+    bool active() const { return stage_ != Stage::Road; }
+
+    const char* label() const
+    {
+        static constexpr const char* labels[] = {"ROAD", "PRE", "RDY", "IN", "R1", "BACK", "R2", "OUT"};
+        return labels[static_cast<int>(stage_)];
+    }
+
+    void update(Preview& path, bool zebra)
+    {
+        if (zebra)
+        {
+            // 本图斑马线均在环外。条纹期间暂停确认，避免行人和黑条触发入口。
+            streak_ = 0;
+            return;
+        }
+        const Shape shape(path);
+        advance(shape);
+        if (stage_ == Stage::Road) return;
+
+        if ((stage_ == Stage::Approach || stage_ == Stage::Ready || stage_ == Stage::Exit)
+            && shape.main_road())
+        {
+            // 首个开口以及绕回后的出口均沿主路。只在实测直边覆盖范围内补线。
+            path.center.fill(-1);
+            for (int y = 17; y <= 64; ++y) path.center[y] = shape.rail(y) - half_width;
+        }
+        else if (stage_ == Stage::Enter)
+        {
+            const Point inner = select_target(path.left.offset);
+            if (inner.valid() && inner.x < axis)
+                path.center = path.left.offset;
+            else if (shape.main_road() && shape.paired < 6)
+            {
+                // 入环时岛内沿暂时出框，沿主路右边定位，向左支路补一条斜线。
+                path.center.fill(-1);
+                for (int y = 32; y <= 64; ++y)
+                    path.center[y] = shape.rail(y) - half_width * (1 + (64 - y) / 20.f);
+            }
+        }
+        else if ((stage_ == Stage::First || stage_ == Stage::Back || stage_ == Stage::Return) &&
+                 shape.sharp())
+        {
+            const Point outer = select_target(path.right.offset);
+            if (outer.valid() && outer.x < axis) path.center = path.right.offset;
+        }
+        path.target = select_target(path.center);
+        if (stage_ == Stage::Return && shape.paired < 6 && !shape.main_road() &&
+            (!path.target.valid() || path.target.x >= axis))
+        {
+            const Point close = near_turn(path.right.offset);
+            if (close.valid() && close.x < axis)
+            {
+                path.center = path.right.offset;
+                path.target = close;
+            }
+        }
+    }
+};
+}

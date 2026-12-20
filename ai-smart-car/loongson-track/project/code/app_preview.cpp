@@ -11,7 +11,7 @@
 #include "car_config.h"
 #include "drive.hpp"
 #include "ground_remap_data.hpp"
-#include "ipm_lines.hpp"
+#include "roundabout.hpp"
 #include "steer.hpp"
 #include "track.hpp"
 #include "vision.hpp"
@@ -133,6 +133,7 @@ void build_ipm_map(const cv::Size& bird_size, cv::Mat& fixed_map, cv::Mat& inter
 int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMode mode)
 {
     const bool lines = mode != IpmMode::Image;
+    ipm::Roundabout ring;
     const bool driving = mode == IpmMode::Drive;
     const bool follow = driving || mode == IpmMode::Follow;
     Steer steer;
@@ -151,7 +152,7 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
                 return 1;
             }
         }
-        // 旧版目标 0 会选择开环。V4 整车测试只允许正目标闭环。
+        // 旧版目标 0 会选择开环。V5 整车测试只允许正目标闭环。
         if (CAR_SPEED_TARGET_DEFAULT <= 0)
         {
             std::fputs("请设置正的闭环目标速度。\n", stderr);
@@ -190,11 +191,11 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
     cv::Mat bird, raw_resized, bird_resized, rotated;
     draw_status(canvas, mask, status_y, 4, "IPM  FPS:--");
     if (driving)
-        std::puts("V4 俯视循迹：等待首帧，K2 启停，未启用行人模型。");
+        std::puts("V5 左环循迹：等待首帧，K2 启停，未启用行人模型。");
     else if (follow)
-        std::puts("V3 俯视跟线：仅舵机，正偏差右转，负偏差左转。按 Ctrl+C 回中退出。");
+        std::puts("V5 左环联调：仅舵机，正偏差右转，负偏差左转。按 Ctrl+C 回中退出。");
     else if (lines)
-        std::puts("V2 静止预览：上方原图扫线，下方俯视线。W 为直道全宽，0 表示样本不足。");
+        std::puts("V5 静止预览：上方原图扫线，下方俯视线。W 为直道全宽，0 表示样本不足。");
     else
         std::puts("静止预览：上方原图，下方俯视图。按 Ctrl+C 退出。");
 
@@ -220,10 +221,15 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
             // 八邻域会改写二值图，先在原图检测斑马线。
             const auto* pixels = gray.ptr<std::uint8_t>();
             auto* mask_data = binary.ptr<std::uint8_t>();
-            const int stripe_row = follow ? zebra.detect(pixels, mask_data) : -1;
+            const int stripe_row = zebra.detect(pixels, mask_data);
             TrackResult track = find_track(pixels, mask_data, CAR_IMG_W, CAR_IMG_H,
                                            rows, widths, nullptr, false, &edges);
             path->update(edges);
+            // 三种模式共用相同选线逻辑，先补中线再把黄点传给舵机。
+            const char* previous_stage = ring.label();
+            ring.update(*path, stripe_row >= 0 || zebra.holding());
+            if (std::strcmp(previous_stage, ring.label()) != 0)
+                std::printf("环岛 %s -> %s\n", previous_stage, ring.label());
             if (follow)
             {
                 // 黄点就是实际前瞻目标。无目标走原丢线逻辑，避免把无效点当成左满舵。
@@ -255,7 +261,17 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
                 if (path->target.valid())
                     std::snprintf(error, sizeof(error), "%+.1f", path->target.x - ipm::axis);
                 char label[40];
-                if (driving)
+                if (ring.active() && !zebra.holding())
+                {
+                    if (driving)
+                        std::snprintf(label, sizeof(label), "%s %s E:%s S:%d",
+                                      drive.moving() ? "RUN" : "STP", ring.label(), error, steer.angle());
+                    else if (follow)
+                        std::snprintf(label, sizeof(label), "%s E:%s S:%d", ring.label(), error, steer.angle());
+                    else
+                        std::snprintf(label, sizeof(label), "%s FPS:%.1f E:%s", ring.label(), fps, error);
+                }
+                else if (driving)
                     std::snprintf(label, sizeof(label), "%s E:%s S:%d",
                                   drive.moving() ? "RUN" : "STP",
                                   zebra.holding() ? "HOLD" : error, steer.angle());
@@ -285,13 +301,12 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
         if (elapsed >= 1.0)
         {
             fps = frames / elapsed;
+            if (lines) std::printf("V5 %s ", ring.label());
             if (follow)
             {
                 if (driving)
-                    std::printf("V4 %s VL:%d VR:%d ", drive.moving() ? "RUN" : "STP",
+                    std::printf("%s VL:%d VR:%d ", drive.moving() ? "RUN" : "STP",
                                 drive.left_count(), drive.right_count());
-                else
-                    std::printf("V3 ");
                 std::printf("FPS:%.1f W:%.1f S:%d ", fps, path->measured_width, steer.angle());
                 if (zebra.holding()) std::puts("斑马线保持");
                 else if (path->target.valid()) std::printf("E:%+.1f\n", path->target.x - ipm::axis);
@@ -299,7 +314,7 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
             }
             else if (lines)
             {
-                std::printf("V2 FPS:%.1f W:%.1f px\n", fps, path->measured_width);
+                std::printf("FPS:%.1f W:%.1f px\n", fps, path->measured_width);
             }
             else
             {
