@@ -7,14 +7,14 @@ preview_mode=
 preview=/root/rex-track-preview
 case "${1:-}" in
     # 单独部署联调程序，避免旧版忽略新参数后进入常规电机流程。
-    --ipm-drive|--ipm-follow) preview_mode=$1; preview=/root/rex-ipm-v5.6 ;;
+    --ipm-drive|--ipm-follow) preview_mode=$1; preview=/root/rex-ipm-v5.7 ;;
     --follow) preview_mode=--steer ;;
     --drive) preview_mode=--drive ;;
 esac
 if [ -n "$preview_mode" ]; then
     shift
     if [ "$preview_mode" = --ipm-drive ] && [ "$#" -ne 0 ]; then
-        printf '%s\n' 'V5.6 速度由 car_config.h 设置，请直接用 --ipm-drive。' >&2
+        printf '%s\n' 'V5.7 速度由 car_config.h 设置，请直接用 --ipm-drive。' >&2
         exit 2
     fi
     if [ ! -x "$preview" ]; then

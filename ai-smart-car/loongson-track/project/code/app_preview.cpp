@@ -208,11 +208,11 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
     cv::Mat bird, raw_resized, bird_resized, rotated;
     draw_status(canvas, mask, status_y, 4, "IPM  FPS:--");
     if (driving)
-        std::puts("V5.6 左环循迹：等待首帧，K2 启停，未启用行人模型。");
+        std::puts("V5.7 左环循迹：等待首帧，K2 启停，未启用行人模型。");
     else if (follow)
-        std::puts("V5.6 左环联调：仅舵机，正偏差右转，负偏差左转。按 Ctrl+C 回中退出。");
+        std::puts("V5.7 左环联调：仅舵机，正偏差右转，负偏差左转。按 Ctrl+C 回中退出。");
     else if (lines)
-        std::puts("V5.6 静止预览：上方原图扫线，下方俯视线。W 为直道全宽，0 表示样本不足。");
+        std::puts("V5.7 静止预览：上方原图扫线，下方俯视线。W 为直道全宽，0 表示样本不足。");
     else
         std::puts("静止预览：上方原图，下方俯视图。按 Ctrl+C 退出。");
 
@@ -318,7 +318,7 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
         if (elapsed >= 1.0)
         {
             fps = frames / elapsed;
-            if (lines) std::printf("V5.6 %s ", ring.label());
+            if (lines) std::printf("V5.7 %s ", ring.label());
             if (follow)
             {
                 if (driving)
