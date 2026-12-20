@@ -7,6 +7,7 @@
 
 #include "car_config.h"
 #include "drive.hpp"
+#include "ground_remap_data.hpp"
 #include "steer.hpp"
 #include "track.hpp"
 #include "vision.hpp"
@@ -51,6 +52,92 @@ void show_to_ips(zf_device_ips200& display, const cv::Mat& canvas, cv::Mat& rota
                               output->cols, output->rows,
                               output->cols, output->rows, 0);
 }
+
+// 保持图像比例，避免屏幕缩放改变标定效果。
+void draw_ipm_image(const cv::Mat& image, cv::Mat& canvas, const cv::Rect& area,
+                    cv::Mat& resized)
+{
+    cv::resize(image, resized, area.size(), 0, 0, cv::INTER_LINEAR);
+    cv::Mat pixels(area.height, area.width, CV_8UC2,
+                   canvas.ptr(area.y, area.x), canvas.step);
+    cv::cvtColor(resized, pixels, cv::COLOR_BGR2BGR565);
+}
+}
+
+int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display)
+{
+    // 队友映射表以 160×120 原图标定，左右各裁 2 列、上下各裁 17 行。
+    const cv::Size source_size(160, 120);
+    const cv::Rect crop(2, 17, 156, 86);
+    const cv::Size bird_size(ground_remap::width, ground_remap::height);
+    cv::Mat coordinates(bird_size, CV_32FC2);
+    for (int y = 0; y < bird_size.height; ++y)
+    {
+        for (int x = 0; x < bird_size.width; ++x)
+        {
+            // 表内坐标单位为 1/16 像素，无效点 (-16,-16) 映射到黑色边界。
+            const auto& point = ground_remap::pixels[y][x];
+            coordinates.at<cv::Vec2f>(y, x) = cv::Vec2f(point.x / 16.f, point.y / 16.f);
+        }
+    }
+    cv::Mat fixed_map, interpolation;
+    cv::convertMaps(coordinates, cv::Mat(), fixed_map, interpolation, CV_16SC2);
+
+    constexpr int rotation = CAR_DISPLAY_ROTATION;
+    const bool quarter_turn = rotation == 90 || rotation == 270;
+    const int width = quarter_turn ? display.get_height() : display.get_width();
+    const int height = quarter_turn ? display.get_width() : display.get_height();
+    const int image_height = height - CAR_STATUS_HEIGHT;
+    const double scale = std::min(double(width) / source_size.width,
+                                  double(image_height) / (source_size.height + bird_size.height));
+    const cv::Size top(cvRound(source_size.width * scale), cvRound(source_size.height * scale));
+    const cv::Size bottom(cvRound(bird_size.width * scale), cvRound(bird_size.height * scale));
+    const int top_y = (image_height - top.height - bottom.height) / 2;
+    const int status_y = top_y + top.height;
+    const cv::Rect raw_area((width - top.width) / 2, top_y, top.width, top.height);
+    const cv::Rect bird_area((width - bottom.width) / 2, status_y + CAR_STATUS_HEIGHT,
+                             bottom.width, bottom.height);
+    cv::Mat canvas = cv::Mat::zeros(height, width, CV_16UC1);
+    cv::Mat mask(CAR_STATUS_HEIGHT, width, CV_8UC1);
+    cv::Mat bird, raw_resized, bird_resized, rotated;
+    draw_status(canvas, mask, status_y, 4, "IPM  FPS:--");
+    std::puts("静止预览：上方原图，下方俯视图。按 Ctrl+C 退出。");
+
+    // 实测整轮帧率，包含采集、逆透视、缩放和刷屏。
+    using Clock = std::chrono::steady_clock;
+    auto start = Clock::now();
+    int frames = 0;
+    while (camera.wait_image_refresh() == 0)
+    {
+        const cv::Mat frame = camera.get_frame_mjpg();
+        if (frame.size() != source_size || frame.type() != CV_8UC3)
+        {
+            std::fprintf(stderr, "标定需要 160×120 BGR 原图，实际为 %d×%d，%d 通道。\n",
+                         frame.cols, frame.rows, frame.channels());
+            return 1;
+        }
+        cv::remap(frame(crop), bird, fixed_map, interpolation, cv::INTER_LINEAR,
+                  cv::BORDER_CONSTANT, cv::Scalar::all(0));
+        draw_ipm_image(frame, canvas, raw_area, raw_resized);
+        draw_ipm_image(bird, canvas, bird_area, bird_resized);
+        show_to_ips(display, canvas, rotated, rotation);
+
+        ++frames;
+        const auto now = Clock::now();
+        const double elapsed = std::chrono::duration<double>(now - start).count();
+        if (elapsed >= 1.0)
+        {
+            char status[32];
+            std::snprintf(status, sizeof(status), "IPM  FPS:%.1f", frames / elapsed);
+            canvas.rowRange(status_y, status_y + CAR_STATUS_HEIGHT).setTo(RGB565_BLACK);
+            draw_status(canvas, mask, status_y, 4, status);
+            std::puts(status);
+            frames = 0;
+            start = now;
+        }
+    }
+    std::fputs("静止预览结束，摄像头取图失败。\n", stderr);
+    return 1;
 }
 
 /*

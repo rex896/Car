@@ -9,6 +9,7 @@
 #include "zf_common_headfile.hpp"
 
 #include "app_preview.hpp"
+#include <cstring>
 
 // 0 = 开源库原样：灰/彩图交替显示
 // 1 = 跑我们的循迹预览（vision + track 画边线）
@@ -19,7 +20,7 @@ zf_device_uvc uvc_dev;    // UVC 摄像头
 uint16 count = 0;         // 帧计数（例程里用来切换显示模式）
 uint8 show_flag = 0;      // 0 灰度，1 彩色
 
-int main()
+int main(int argc, char** argv)
 {
     // 初始化屏幕（帧缓冲路径 FB_PATH，一般是 /dev/fb0）
     ips200.init(FB_PATH);
@@ -28,6 +29,12 @@ int main()
     if (uvc_dev.init(UVC_PATH) < 0)
     {
         return -1;
+    }
+
+    // 静止标定直接进入显示循环，跳过舵机、电机和行人模型初始化。
+    if (argc > 1 && std::strcmp(argv[1], "--ipm-preview") == 0)
+    {
+        return app_run_ipm_preview(uvc_dev, ips200);
     }
 
 #if RUN_TRACK_PREVIEW

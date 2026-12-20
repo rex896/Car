@@ -10,3 +10,6 @@
  * 返回值：正常死循环不返回；摄像头断开返回 1。
  */
 int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display);
+
+// 静止预览：上方显示原图，下方显示同帧俯视图。
+int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display);
