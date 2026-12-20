@@ -8,7 +8,7 @@
 // V2 静止预览。所有距离均为 160×100 俯视图像素。
 namespace ipm
 {
-constexpr float half_width = 16.f; // 直道照片估值，用终端直道 W 的一半校准
+constexpr float half_width = 14.55f; // 当前地图直道实测 W=29.1 px，单边沿法线向内偏移半宽
 constexpr int target_row = 44;     // 前瞻行，减小看得更远
 constexpr int display_every = 4;   // 每处理几帧刷新一次 IPS
 constexpr int width = 160, height = 100;
