@@ -5,7 +5,7 @@
 #include <array>
 #include <cmath>
 
-// V2 静止预览。所有距离均为 160×100 俯视图像素。
+// Crosswalk 地图的预览和舵机跟线共用参数。距离单位为 160×100 俯视图像素。
 namespace ipm
 {
 constexpr float half_width = 14.55f; // 当前地图直道实测 W=29.1 px，单边沿法线向内偏移半宽

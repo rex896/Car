@@ -11,5 +11,6 @@
  */
 int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display);
 
-// 静止预览：上方显示原图，下方显示同帧俯视图，lines 模式只投影边线。
-int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, bool lines);
+// 原图对照俯视图、边线预览、边线联动舵机。三种模式均跳过电机控制。
+enum class IpmMode { Image, Lines, Follow };
+int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMode mode);

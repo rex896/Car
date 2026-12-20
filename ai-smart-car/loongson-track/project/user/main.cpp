@@ -9,6 +9,7 @@
 #include "zf_common_headfile.hpp"
 
 #include "app_preview.hpp"
+#include <cstdio>
 #include <cstring>
 
 // 0 = 开源库原样：灰/彩图交替显示
@@ -31,11 +32,17 @@ int main(int argc, char** argv)
         return -1;
     }
 
-    // 静止标定直接进入显示循环，跳过舵机、电机和行人模型初始化。
-    const bool lines = argc > 1 && std::strcmp(argv[1], "--ipm-lines") == 0;
-    if (lines || (argc > 1 && std::strcmp(argv[1], "--ipm-preview") == 0))
+    // 俯视模式独立运行。只有 --ipm-follow 接管舵机，三个模式都不启动电机。
+    if (argc > 1 && std::strncmp(argv[1], "--ipm-", 6) == 0)
     {
-        return app_run_ipm_preview(uvc_dev, ips200, lines);
+        if (std::strcmp(argv[1], "--ipm-preview") == 0)
+            return app_run_ipm_preview(uvc_dev, ips200, IpmMode::Image);
+        if (std::strcmp(argv[1], "--ipm-lines") == 0)
+            return app_run_ipm_preview(uvc_dev, ips200, IpmMode::Lines);
+        if (std::strcmp(argv[1], "--ipm-follow") == 0)
+            return app_run_ipm_preview(uvc_dev, ips200, IpmMode::Follow);
+        std::fputs("未知俯视模式，请检查启动参数。\n", stderr);
+        return 2;
     }
 
 #if RUN_TRACK_PREVIEW

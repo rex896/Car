@@ -4,15 +4,17 @@ set -eu
 angle=88
 preview_pid=
 preview_mode=
+preview=/root/rex-track-preview
 case "${1:-}" in
+    # 单独部署联调程序，避免旧版忽略新参数后进入常规电机流程。
+    --ipm-follow) preview_mode=--ipm-follow; preview=/root/rex-ipm-v3 ;;
     --follow) preview_mode=--steer ;;
     --drive) preview_mode=--drive ;;
 esac
 if [ -n "$preview_mode" ]; then
     shift
-    preview=/root/rex-track-preview
     if [ ! -x "$preview" ]; then
-        printf '%s\n' '请先把循迹预览程序上传到 /root/rex-track-preview。' >&2
+        printf '请先把对应程序上传到 %s。\n' "$preview" >&2
         exit 1
     fi
 else
@@ -20,7 +22,7 @@ else
     case "$angle" in
         7[5-9]|8[0-9]|9[0-9]|100|101) ;;
         *)
-            printf '%s\n' '用法：sh rex-servo-test.sh [75..101] 或 --follow/--drive [预览参数]' >&2
+            printf '%s\n' '用法：sh rex-servo-test.sh [75..101] 或 --ipm-follow/--follow/--drive [预览参数]' >&2
             exit 2
             ;;
     esac
