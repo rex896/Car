@@ -12,12 +12,13 @@ class Roundabout
     static constexpr int extra_width = 7;    // 开口比直道多出的宽度（像素）
     static constexpr int straight_rows = 24; // 拟合右直边所需的支持行数
     static constexpr int wide_rows = 5;      // 确认左侧开口所需加宽行数
-    static constexpr int straight_span = 8;  // 右边线远近横向差上限（像素）
+    static constexpr int straight_span = 8;  // 入环前右边线远近横向差上限（像素）
+    static constexpr int exit_span = 11;     // 出环允许车头略斜，值越大越早接受斜直边
 
     // 本图只有左环。整圈保持 R1，重新看到出口后直接切换到 OUT。
     enum class Stage { Road, Approach, Ready, Enter, Ring, Exit };
     Stage stage_ = Stage::Road;
-    int streak_ = 0;
+    int streak_ = 0; // 入环时记连续帧数，出环时记前一次命中还能保留几帧
 
     struct Shape
     {
@@ -31,13 +32,13 @@ class Roundabout
         int entry_wide = 0; // 第二个开口只看已靠近车头的加宽行
 
         // 用两段右边线估计主路方向，剔除爬边折返到左侧的点。
-        static float mean_right(const Rows& edge, int middle)
+        static float mean_right(const Rows& edge, int middle, float min_x)
         {
             float sum = 0;
             int count = 0;
             for (int y = middle - 6; y <= middle + 6; ++y)
             {
-                if (edge[y] < axis - 4 || edge[y] > axis + 35) continue;
+                if (edge[y] < min_x || edge[y] > axis + 35) continue;
                 sum += edge[y];
                 ++count;
             }
@@ -49,11 +50,13 @@ class Roundabout
             return far_x + (near_x - far_x) * (y - far_row) / (near_row - far_row);
         }
 
-        explicit Shape(const Preview& path)
-            : far_x(mean_right(path.right.edge, far_row)), near_x(mean_right(path.right.edge, near_row))
+        // 绕回主路时远处右边线可能跨过中轴，近处仍须在车头右侧附近。
+        Shape(const Preview& path, bool exiting)
+            : far_x(mean_right(path.right.edge, far_row, axis - (exiting ? 30 : 4))),
+              near_x(mean_right(path.right.edge, near_row, axis - 4))
         {
             const bool aligned = far_x >= 0 && near_x >= 0 &&
-                                 std::abs(near_x - far_x) <= straight_span;
+                                 std::abs(near_x - far_x) <= (exiting ? exit_span : straight_span);
             for (int y = 15; y <= 66; ++y)
             {
                 const float l = path.left.edge[y], r = path.right.edge[y];
@@ -71,17 +74,42 @@ class Roundabout
 
         bool main_road() const { return straight >= straight_rows; }
         bool opening() const { return main_road() && wide >= wide_rows; }
-        // 去掉环内分段后，环背缓弯也可能看似主路。右直边要能延伸到更远的区域。
+
         bool exit_visible(const Rows& right) const
         {
             if (sharp() || !main_road() || (wide < wide_rows && paired >= 6)) return false;
-            // 右边线拟合用第 15～66 行，再用第 3～14 行的实测点独立验证。
+
+            // 先看右直边能否延伸到最远端。
             int far_hits = 0;
             for (int y = 3; y < 15; ++y)
             {
                 if (right[y] >= 0 && std::abs(right[y] - rail(y)) <= 1.f) ++far_hits;
             }
-            return far_hits >= 3;
+            if (far_hits >= 3) return true;
+
+            // 远端稀疏时看第 15～66 行。比较中段和两端相对拟合线的平均偏移，
+            // 直边即使倾斜也接近零，环背的缓弯则会向一侧鼓出。
+            float middle_sum = 0, ends_sum = 0;
+            int middle_count = 0, ends_count = 0;
+            for (int y = 15; y <= 66; ++y)
+            {
+                const float dx = right[y] - rail(y);
+                if (std::abs(dx) > 2.f) continue;
+                if (y >= 32 && y <= 49)
+                {
+                    middle_sum += dx;
+                    ++middle_count;
+                }
+                else if (y <= 26 || y >= 55)
+                {
+                    ends_sum += dx;
+                    ++ends_count;
+                }
+            }
+            if (middle_count < 8 || ends_count < 10) return false;
+            // 向远处左倾更像环内弧线，收紧允许的弯曲量（俯视图像素）。
+            const float tolerance = near_x > far_x ? 0.45f : 0.6f;
+            return std::abs(middle_sum / middle_count - ends_sum / ends_count) <= tolerance;
         }
 
         bool sharp() const { return bend >= 4 && paired < 6; }
@@ -95,6 +123,18 @@ class Roundabout
             stage_ = next;
             streak_ = 0;
         }
+    }
+
+    // 出环最近三帧命中两次即可，切换当帧必须命中，避免丢帧时释放满舵。
+    void confirm_exit(bool visible, Stage next)
+    {
+        if (visible && streak_ > 0)
+        {
+            stage_ = next;
+            streak_ = 0;
+            return;
+        }
+        streak_ = visible ? 2 : std::max(0, streak_ - 1);
     }
 
     // IN 从下往上取车头附近 3 个稳定点，允许投影后缺一行。
@@ -139,10 +179,10 @@ class Roundabout
             confirm(s.sharp(), Stage::Ring);
             break;
         case Stage::Ring:
-            confirm(s.exit_visible(right), Stage::Exit);
+            confirm_exit(s.exit_visible(right), Stage::Exit);
             break;
         case Stage::Exit:
-            confirm(s.paired >= 12 && !s.opening(), Stage::Road);
+            confirm_exit(s.paired >= 10 && !s.opening(), Stage::Road);
             break;
         }
     }
@@ -172,7 +212,7 @@ public:
             streak_ = 0;
             return;
         }
-        const Shape shape(path);
+        const Shape shape(path, stage_ == Stage::Ring || stage_ == Stage::Exit);
         advance(shape, path.right.edge);
         if (stage_ == Stage::Road) return;
 
