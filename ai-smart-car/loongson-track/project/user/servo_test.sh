@@ -7,12 +7,17 @@ preview_mode=
 preview=/root/rex-track-preview
 case "${1:-}" in
     # 单独部署联调程序，避免旧版忽略新参数后进入常规电机流程。
+    --ipm-drive) preview_mode=--ipm-drive; preview=/root/rex-ipm-v4 ;;
     --ipm-follow) preview_mode=--ipm-follow; preview=/root/rex-ipm-v3 ;;
     --follow) preview_mode=--steer ;;
     --drive) preview_mode=--drive ;;
 esac
 if [ -n "$preview_mode" ]; then
     shift
+    if [ "$preview_mode" = --ipm-drive ] && [ "$#" -ne 0 ]; then
+        printf '%s\n' 'V4 速度由 car_config.h 设置，请直接用 --ipm-drive。' >&2
+        exit 2
+    fi
     if [ ! -x "$preview" ]; then
         printf '请先把对应程序上传到 %s。\n' "$preview" >&2
         exit 1
@@ -22,7 +27,7 @@ else
     case "$angle" in
         7[5-9]|8[0-9]|9[0-9]|100|101) ;;
         *)
-            printf '%s\n' '用法：sh rex-servo-test.sh [75..101] 或 --ipm-follow/--follow/--drive [预览参数]' >&2
+            printf '%s\n' '用法：sh rex-servo-test.sh [75..101] 或 --ipm-drive、--ipm-follow、--follow、--drive' >&2
             exit 2
             ;;
     esac

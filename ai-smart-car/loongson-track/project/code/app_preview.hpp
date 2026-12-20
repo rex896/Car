@@ -11,6 +11,6 @@
  */
 int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display);
 
-// 原图对照俯视图、边线预览、边线联动舵机。三种模式均跳过电机控制。
-enum class IpmMode { Image, Lines, Follow };
+// 前三种模式分别用于原图对照、边线预览、舵机联调。仅 Drive 模式接管电机。
+enum class IpmMode { Image, Lines, Follow, Drive };
 int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMode mode);

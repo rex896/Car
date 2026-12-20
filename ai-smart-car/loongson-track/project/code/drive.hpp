@@ -24,7 +24,8 @@ public:
     // speed_target：每约 10ms 编码器计数
     // reverse_inner：满舵内轮目标；0=减速到停
     bool start(int speed_target = CAR_SPEED_TARGET_DEFAULT, int reverse_inner = 0,
-               const Pedestrian* pedestrian = nullptr);
+               const Pedestrian* pedestrian = nullptr,
+               const std::atomic<bool>* stop_requested = nullptr);
     void stop();  // 停线程 → 停车 → 关文件
 
     // 速度环每周期读取一次，行人等待和 K2 停车优先。
@@ -64,6 +65,8 @@ private:
     void worker_loop();  // 10ms：KEY2 + 编码 + PI
 
     const Pedestrian* pedestrian_ = nullptr;  // 生命周期覆盖电机线程
+    // V4 退出信号由速度线程同时检查，摄像头阻塞时仍能清零 PWM。
+    const std::atomic<bool>* stop_requested_ = nullptr;
     Channel channels_[2];
     int key_fd_ = -1;
     int lock_fd_ = -1;

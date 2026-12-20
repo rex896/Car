@@ -1,7 +1,9 @@
 #include "app_preview.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -20,6 +22,15 @@
 
 namespace
 {
+// 信号处理只置位，电机清零和舵机回中由各自的线程完成。
+static_assert(std::atomic<bool>::is_always_lock_free);
+std::atomic<bool> drive_exit{false};
+
+void request_drive_exit(int)
+{
+    drive_exit.store(true);
+}
+
 /*
  * ========== draw_status ==========
  * 在 canvas 指定位置画一行白字（先画到 mask，再按 mask 填白色）。
@@ -122,10 +133,31 @@ void build_ipm_map(const cv::Size& bird_size, cv::Mat& fixed_map, cv::Mat& inter
 int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMode mode)
 {
     const bool lines = mode != IpmMode::Image;
-    const bool follow = mode == IpmMode::Follow;
+    const bool driving = mode == IpmMode::Drive;
+    const bool follow = driving || mode == IpmMode::Follow;
     Steer steer;
     Zebra zebra;
+    Drive drive;  // 退出时先停车，再由 Steer 析构回中
     if (follow && !steer.start()) return 1;
+    if (driving)
+    {
+        // 脚本收到 Ctrl+C 或 SSH 断开时会向预览进程转发 SIGTERM。
+        drive_exit.store(false);
+        for (int signal : {SIGINT, SIGTERM, SIGHUP})
+        {
+            if (std::signal(signal, request_drive_exit) == SIG_ERR)
+            {
+                std::fputs("无法注册停车信号。\n", stderr);
+                return 1;
+            }
+        }
+        // 旧版目标 0 会选择开环。V4 整车测试只允许正目标闭环。
+        if (CAR_SPEED_TARGET_DEFAULT <= 0)
+        {
+            std::fputs("请设置正的闭环目标速度。\n", stderr);
+            return 1;
+        }
+    }
 
     // 队友映射表以 160×120 原图标定，左右各裁 2 列、上下各裁 17 行。
     const cv::Size source_size(160, 120);
@@ -157,7 +189,9 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
     cv::Mat mask(CAR_STATUS_HEIGHT, width, CV_8UC1);
     cv::Mat bird, raw_resized, bird_resized, rotated;
     draw_status(canvas, mask, status_y, 4, "IPM  FPS:--");
-    if (follow)
+    if (driving)
+        std::puts("V4 俯视循迹：等待首帧，K2 启停，未启用行人模型。");
+    else if (follow)
         std::puts("V3 俯视跟线：仅舵机，正偏差右转，负偏差左转。按 Ctrl+C 回中退出。");
     else if (lines)
         std::puts("V2 静止预览：上方原图扫线，下方俯视线。W 为直道全宽，0 表示样本不足。");
@@ -169,7 +203,8 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
     auto start = Clock::now();
     int frames = 0, display_phase = 0;
     double fps = 0;
-    while (camera.wait_image_refresh() == 0)
+    bool drive_started = false;
+    while ((!driving || !drive_exit.load()) && camera.wait_image_refresh() == 0)
     {
         const cv::Mat frame = camera.get_frame_mjpg();
         if (frame.size() != source_size || frame.type() != CV_8UC3)
@@ -195,6 +230,18 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
                 track.valid = path->target.valid();
                 track.error_px = track.valid ? path->target.x - ipm::axis : 0.f;
                 update_steering(steer, zebra, stripe_row, track);
+                if (driving)
+                {
+                    // 首帧处理完成再开放 K2。设备故障退出后不自动重启电机。
+                    if (!drive_started)
+                    {
+                        if (!drive.start(CAR_SPEED_TARGET_DEFAULT, 0, nullptr, &drive_exit))
+                            return 1;
+                        drive_started = true;
+                    }
+                    if (!drive.active()) return drive_exit.load() ? 0 : 1;
+                    drive.update(steer.turn_ratio(), stripe_row >= 0 || zebra.holding());
+                }
             }
         }
 
@@ -208,7 +255,11 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
                 if (path->target.valid())
                     std::snprintf(error, sizeof(error), "%+.1f", path->target.x - ipm::axis);
                 char label[40];
-                if (follow)
+                if (driving)
+                    std::snprintf(label, sizeof(label), "%s E:%s S:%d",
+                                  drive.moving() ? "RUN" : "STP",
+                                  zebra.holding() ? "HOLD" : error, steer.angle());
+                else if (follow)
                     std::snprintf(label, sizeof(label), "F:%.0f E:%s S:%d",
                                   fps, zebra.holding() ? "HOLD" : error, steer.angle());
                 else
@@ -236,7 +287,12 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
             fps = frames / elapsed;
             if (follow)
             {
-                std::printf("V3 FPS:%.1f W:%.1f S:%d ", fps, path->measured_width, steer.angle());
+                if (driving)
+                    std::printf("V4 %s VL:%d VR:%d ", drive.moving() ? "RUN" : "STP",
+                                drive.left_count(), drive.right_count());
+                else
+                    std::printf("V3 ");
+                std::printf("FPS:%.1f W:%.1f S:%d ", fps, path->measured_width, steer.angle());
                 if (zebra.holding()) std::puts("斑马线保持");
                 else if (path->target.valid()) std::printf("E:%+.1f\n", path->target.x - ipm::axis);
                 else std::puts("E:--");
@@ -257,6 +313,7 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
             start = now;
         }
     }
+    if (driving && drive_exit.load()) return 0;
     std::fputs("俯视模式结束，摄像头取图失败。\n", stderr);
     return 1;
 }

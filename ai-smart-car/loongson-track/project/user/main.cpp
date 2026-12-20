@@ -32,7 +32,7 @@ int main(int argc, char** argv)
         return -1;
     }
 
-    // 俯视模式独立运行。只有 --ipm-follow 接管舵机，三个模式都不启动电机。
+    // 俯视模式独立运行。只有 --ipm-drive 初始化电机，按 K2 后才起步。
     if (argc > 1 && std::strncmp(argv[1], "--ipm-", 6) == 0)
     {
         if (std::strcmp(argv[1], "--ipm-preview") == 0)
@@ -41,6 +41,8 @@ int main(int argc, char** argv)
             return app_run_ipm_preview(uvc_dev, ips200, IpmMode::Lines);
         if (std::strcmp(argv[1], "--ipm-follow") == 0)
             return app_run_ipm_preview(uvc_dev, ips200, IpmMode::Follow);
+        if (std::strcmp(argv[1], "--ipm-drive") == 0)
+            return app_run_ipm_preview(uvc_dev, ips200, IpmMode::Drive);
         std::fputs("未知俯视模式，请检查启动参数。\n", stderr);
         return 2;
     }

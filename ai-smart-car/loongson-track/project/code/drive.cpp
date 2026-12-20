@@ -375,7 +375,7 @@ void Drive::worker_loop()
     auto next_tick = std::chrono::steady_clock::now();
     bool enabled = false;  // 仅 K2 切换许可，等人时按停会取消自动恢复。
 
-    while (running_.load())
+    while (running_.load() && !(stop_requested_ && stop_requested_->load()))
     {
         // ----- KEY2 -----
         std::uint8_t level = 255;
@@ -460,15 +460,19 @@ void Drive::worker_loop()
 
     set_drive_open(false);
     moving_.store(false);
+    running_.store(false);
 }
 
-bool Drive::start(int speed_target, int reverse_inner, const Pedestrian* pedestrian)
+bool Drive::start(int speed_target, int reverse_inner, const Pedestrian* pedestrian,
+                  const std::atomic<bool>* stop_requested)
 {
     if (running_.load())
     {
         return true;
     }
 
+    if (worker_.joinable()) stop();  // 上次因设备错误提前退出，先回收线程和句柄
+    stop_requested_ = stop_requested;
     pedestrian_ = pedestrian;
     speed_target_ = speed_target;
     reverse_inner_ = reverse_inner;
@@ -511,13 +515,9 @@ bool Drive::start(int speed_target, int reverse_inner, const Pedestrian* pedestr
 
 void Drive::stop()
 {
-    if (running_.exchange(false))
-    {
-        if (worker_.joinable())
-        {
-            worker_.join();
-        }
-    }
+    running_.store(false);
+    // 按键或编码器故障也可能让线程先退出，此时仍需 join。
+    if (worker_.joinable()) worker_.join();
     // worker 退出时已停车；这里再清一次 fd
     if (lock_fd_ >= 0 || key_fd_ >= 0)
     {
