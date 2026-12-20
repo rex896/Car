@@ -93,25 +93,32 @@ class Roundabout
         }
     }
 
-    // 第二个弯能看到交汇处的另一段直道。远点突然指向右方时，
-    // 从车头附近沿右边补出的中线往前取，跳过间隔大的孤点。
-    static Point near_turn(const Rows& offset)
+    // IN 从图底向上找最靠近车头的稳定中线，R2 只在原来的 52～72 行找外沿补线。
+    static Point near_turn(const Rows& offset, Stage stage)
     {
+        const bool entering = stage == Stage::Enter;
+        const int bottom = entering ? height - 1 : 72;
+        const int top = entering ? target_row : 52;
+        const int max_gap = entering ? 2 : 4;   // IN 允许投影后缺一行
+        const int max_jump = entering ? 4 : 8;  // 相邻有效点的最大横向跳变（像素）
         float sum_x = 0, sum_y = 0;
-        int count = 0, last = -1;
-        for (int y = 72; y >= 52; --y)
+        int count = 0, last = -1, first = -1;
+        for (int y = bottom; y >= top; --y)
         {
             if (offset[y] < 0) continue;
-            if (last >= 0 && (last - y > 4 || std::abs(offset[last] - offset[y]) > 8))
+            if (last >= 0 && (last - y > max_gap || std::abs(offset[last] - offset[y]) > max_jump))
             {
                 if (count >= 3) break;
                 count = 0;
                 sum_x = sum_y = 0;
             }
+            if (count == 0) first = y;
             last = y;
             sum_x += offset[y];
             sum_y += y;
             ++count;
+            // 黄点落在最下面的可信行，横坐标取最近 3 点平均以抑制单点抖动。
+            if (entering && count == 3) return {sum_x / count, float(first)};
         }
         if (count >= 3) return {sum_x / count, sum_y / count};
         return {};
@@ -198,11 +205,17 @@ public:
             const Point outer = select_target(path.right.offset);
             if (outer.valid() && outer.x < axis) path.center = path.right.offset;
         }
+        // 入环近处没有稳定线段时，退回原来的动态前瞻。
+        if (stage_ == Stage::Enter)
+        {
+            path.target = near_turn(path.center, stage_);
+            if (path.target.valid()) return;
+        }
         path.target = select_target(path.center);
         if (stage_ == Stage::Return && shape.paired < 6 && !shape.main_road() &&
             (!path.target.valid() || path.target.x >= axis))
         {
-            const Point close = near_turn(path.right.offset);
+            const Point close = near_turn(path.right.offset, stage_);
             if (close.valid() && close.x < axis)
             {
                 path.center = path.right.offset;
