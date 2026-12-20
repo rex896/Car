@@ -152,6 +152,7 @@ class Roundabout
 
 public:
     bool active() const { return stage_ != Stage::Road; }
+    bool first_bend() const { return stage_ == Stage::First; }
 
     const char* label() const
     {

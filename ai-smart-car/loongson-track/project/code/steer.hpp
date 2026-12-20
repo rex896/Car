@@ -22,7 +22,7 @@ public:
     void stop();
     // 根据 track.error_px 算目标角并下发；丢线保持，超时回中。
     int update(const TrackResult& track);
-    void hold_angle(int angle);  // 斑马线期间保持可信舵角，退出首帧清 D
+    void hold_angle(int angle);  // 斑马线或 R1 指定舵角，清除 D 项历史
     // [-1,1]：左正右负，以后给电机差速用。
     float turn_ratio() const;
     // 当前下发的舵机指令角（约 78～98，中位 88）。

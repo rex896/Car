@@ -53,6 +53,7 @@
 #define CAR_SERVO_MAX_ANGLE       13.0f   // 相对中位限幅 → 75-101
 #define CAR_ANGLE_PER_PIXEL       0.3f
 #define CAR_SERVO_KD              0.06f
+#define CAR_R1_MIN_LEFT           8       // 左环第一弯最小左转角（度），中位 88 + 8 = 96
 // 中线偏右（error>0）→ 舵机角度减小（右转）
 
 // ----- 电机 HIP4082：1=左 2=右；编码器符号左+ 右- -----
