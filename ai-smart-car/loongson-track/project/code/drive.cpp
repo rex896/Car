@@ -16,7 +16,7 @@
 
 /*
  * drive.cpp —— 电机闭环（速度环按旧车 10ms 线程）
- * 主循环提交差速和斑马线状态；KEY2 / 编码 / PI 在 worker_loop。
+ * 主循环提交转向比例；KEY2 / 编码 / PI 在 worker_loop。
  */
 
 namespace
@@ -244,7 +244,7 @@ bool Drive::apply_closed_loop(float turn_ratio)
     // #region agent log
     const float raw_ratio = turn_ratio;
     // #endregion
-    // 关闭差速时仅清零转向比例，斑马线限速和两轮 PI 继续生效。
+    // 关闭差速时仅清零转向比例，两轮 PI 使用同一速度目标。
     if (!CAR_DIFF_ENABLE) turn_ratio = 0.0f;
     const float deadzone = CAR_DIFF_DEADZONE;
     if (deadzone > 0.0f && deadzone < 1.0f)
@@ -263,9 +263,8 @@ bool Drive::apply_closed_loop(float turn_ratio)
     }
     const float ratio_abs = std::abs(turn_ratio);
 
-    // 两轮共用同一档基准，原目标低于斑马线限速时不提速。
-    const int target_speed = zebra_visible_.load()
-        ? std::min(speed_target_, CAR_ZEBRA_SPEED) : speed_target_;
+    // 普通路段和斑马线使用同一个目标，行人停车由速度线程处理。
+    const int target_speed = speed_target_;
     const int inner_target = static_cast<int>(std::lround(
         target_speed - (target_speed + reverse_inner_) * ratio_abs));
 
@@ -417,7 +416,9 @@ void Drive::worker_loop()
 
         const bool was_moving = moving_.load();
         if (toggle) enabled = !enabled;
-        const bool next = enabled && !(pedestrian_ && pedestrian_->waiting());
+        const bool waiting = enabled && pedestrian_ && pedestrian_->waiting();
+        waiting_.store(waiting);
+        const bool next = enabled && !waiting;
 
         if (next != was_moving)
         {
@@ -462,6 +463,7 @@ void Drive::worker_loop()
 
     set_drive_open(false);
     moving_.store(false);
+    waiting_.store(false);
     running_.store(false);
 }
 
@@ -503,7 +505,7 @@ bool Drive::start(int speed_target, int reverse_inner, const Pedestrian* pedestr
     key_prev_sample_ = true;
     key_samples_ = 0;
     moving_.store(false);
-    zebra_visible_.store(false);
+    waiting_.store(false);
     turn_ratio_.store(0.0f);
 
     running_.store(true);
@@ -528,13 +530,12 @@ void Drive::stop()
     }
 }
 
-void Drive::update(float turn_ratio, bool zebra_visible)
+void Drive::update(float turn_ratio)
 {
-    // 主循环投递限速状态和差速比，PI 在 10ms 线程里执行。
+    // 主循环投递转向比例，PI 在 10ms 线程里执行。
     if (!running_.load())
     {
         return;
     }
-    zebra_visible_.store(zebra_visible);
     turn_ratio_.store(std::clamp(turn_ratio, -1.0f, 1.0f));
 }

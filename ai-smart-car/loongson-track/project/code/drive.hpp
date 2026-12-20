@@ -10,7 +10,7 @@
 
 /*
  * ========== 模块：Drive（电机闭环，对齐旧车节奏）==========
- * 主循环：update 提交差速和斑马线限速状态。
+ * 主循环：update 提交转向比例，斑马线只影响循迹选线。
  * 后台线程：每 10ms 做 KEY2 / 采编码 / PI / 写 PWM（和旧 motor_run 一样）。
  */
 class Pedestrian;
@@ -29,10 +29,11 @@ public:
     void stop();  // 停线程 → 停车 → 关文件
 
     // 速度环每周期读取一次，行人等待和 K2 停车优先。
-    void update(float turn_ratio, bool zebra_visible = false);
+    void update(float turn_ratio);
 
     bool active() const { return running_.load(); }
     bool moving() const { return moving_.load(); }
+    bool waiting() const { return waiting_.load(); }  // K2 已启用，正在等行人离开
     int left_count() const { return counts_[0].load(); }
     int right_count() const { return counts_[1].load(); }
     int left_pwm() const { return pwm_out_[0].load(); }   // 千分制，负=反转
@@ -83,7 +84,7 @@ private:
     std::thread worker_;
     std::atomic<bool> running_{false};
     std::atomic<bool> moving_{false};
-    std::atomic<bool> zebra_visible_{false};
+    std::atomic<bool> waiting_{false};
     std::atomic<float> turn_ratio_{0.0f};  // 主循环写，worker 读
     std::atomic<int> counts_[2];           // 左右速度（显示用）
     std::atomic<int> pwm_out_[2];          // 左右 PWM 千分制（显示用）
