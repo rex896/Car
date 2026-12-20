@@ -29,6 +29,7 @@ class Roundabout
         int distant = 0; // 环背部内沿偶尔出框，外沿会重新延伸到远处
         int straight = 0;
         int wide = 0;
+        int entry_wide = 0; // 第二个开口只看已靠近车头的加宽行
 
         // 用两段右边线估计主路方向，剔除爬边折返到左侧的点。
         static float mean_right(const Rows& edge, int middle)
@@ -62,7 +63,11 @@ class Roundabout
                 if (y <= 32 && r >= axis - 32 && r <= axis + 32) ++distant;
                 if (!aligned) continue;
                 if (std::abs(rail(y) - r) <= 2) ++straight;
-                if (l >= 0 && rail(y) - l > 2 * half_width + extra_width) ++wide;
+                if (l >= 0 && rail(y) - l > 2 * half_width + extra_width)
+                {
+                    ++wide;
+                    if (y >= CAR_IN_OPEN_ROW) ++entry_wide;
+                }
             }
         }
 
@@ -136,7 +141,10 @@ class Roundabout
             confirm(s.main_road() && s.paired >= 10 && s.wide < wide_rows - 1, Stage::Ready);
             break;
         case Stage::Ready:
-            confirm(s.opening(), Stage::Enter);
+            // 远处刚露出支路时继续沿右直边走，开口靠近后才开始连续确认。
+            static_assert(CAR_IN_OPEN_ROW >= 15 && CAR_IN_OPEN_ROW + wide_rows - 1 <= 66,
+                          "入环起算行需在扫线范围内并留够开口确认行数");
+            confirm(s.main_road() && s.entry_wide >= wide_rows, Stage::Enter);
             break;
         case Stage::Enter:
             confirm(s.sharp(), Stage::First);

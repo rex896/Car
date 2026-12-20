@@ -53,6 +53,7 @@
 #define CAR_SERVO_MAX_ANGLE       13.0f   // 相对中位限幅 → 75-101
 #define CAR_ANGLE_PER_PIXEL       0.3f
 #define CAR_SERVO_KD              0.06f
+#define CAR_IN_OPEN_ROW           28      // RDY 判第二个开口的起算行，俯视图行号越大，入环越晚
 #define CAR_IN_MIN_LEFT           10      // 确认 IN 当帧开始左转，最小左偏角（度），88 + 10 = 98
 #define CAR_R1_MIN_LEFT           8       // 左环第一弯最小左转角（度），中位 88 + 8 = 96
 // 中线偏右（error>0）→ 舵机角度减小（右转）
@@ -62,6 +63,7 @@
 #define CAR_SPEED_TARGET_DEFAULT  200 // 计数 / 约 10ms
 #define CAR_SPEED_KP              0.2f
 #define CAR_SPEED_KI              0.02f
+#define CAR_DIFF_ENABLE           0       // 0 左右同目标速度、各自闭环，1 按舵角差速
 // |turn_ratio| 小于此值：两轮同速；超过后从 0 线性拉到满差速
 // 0.3 ≈ 舵偏 0.3×13≈4° 才开始差速，压直道小摆
 #define CAR_DIFF_DEADZONE         0.5f

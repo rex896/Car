@@ -235,7 +235,7 @@ void Drive::reset_pids()
 /*
  * ========== apply_closed_loop ==========
  * 与旧 motor_run::set_closed_loop 同逻辑：
- * 外轮取本周期目标，内轮按舵角差速，满舵时到 -reverse_inner_。
+ * 开启差速时外轮取本周期目标，内轮按舵角减速，满舵时到 -reverse_inner_。
  * 小舵角先死区：|ratio|≤CAR_DIFF_DEADZONE → 两轮同速；再线性映射到满差速。
  */
 bool Drive::apply_closed_loop(float turn_ratio)
@@ -244,6 +244,8 @@ bool Drive::apply_closed_loop(float turn_ratio)
     // #region agent log
     const float raw_ratio = turn_ratio;
     // #endregion
+    // 关闭差速时仅清零转向比例，斑马线限速和两轮 PI 继续生效。
+    if (!CAR_DIFF_ENABLE) turn_ratio = 0.0f;
     const float deadzone = CAR_DIFF_DEADZONE;
     if (deadzone > 0.0f && deadzone < 1.0f)
     {
@@ -507,9 +509,8 @@ bool Drive::start(int speed_target, int reverse_inner, const Pedestrian* pedestr
     running_.store(true);
     worker_ = std::thread(&Drive::worker_loop, this);
 
-    std::printf("电机已启动：10ms 速度环，目标 %d，KEY2 启停，满舵内轮→%d。\n",
-                speed_target_,
-                speed_target_ - (speed_target_ + reverse_inner_));
+    std::printf("电机就绪，10ms 速度环，目标 %d，KEY2 启停，差速%s。\n",
+                speed_target_, CAR_DIFF_ENABLE ? "开启" : "关闭");
     return true;
 }
 
