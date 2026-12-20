@@ -77,20 +77,22 @@ void draw_ipm_image(const cv::Mat& image, cv::Mat& canvas, const cv::Rect& area,
     cv::cvtColor(resized, pixels, cv::COLOR_BGR2BGR565);
 }
 
-// R1 只看得到近端短弧时，前瞻点跳动会让 D 项反打。用 P 项加左转下限，
+// IN 和 R1 的近端前瞻点可能跳到右侧。使用 P 项和分阶段左转下限，
 // 丢点时保持至少该角度。hold_angle 清除微分历史，离开 R1 首帧从 P 项恢复。
 void update_steering(Steer& steer, Zebra& zebra, int stripe_row, const TrackResult& track,
-                     bool first_bend = false)
+                     int minimum_left = 0)
 {
-    if (first_bend)
+    if (minimum_left > 0)
     {
         constexpr int max_left = static_cast<int>(CAR_SERVO_MAX_ANGLE);
+        static_assert(CAR_IN_MIN_LEFT > 0 && CAR_IN_MIN_LEFT <= max_left,
+                      "IN 最小左转角必须大于 0 且不超过舵机限幅");
         static_assert(CAR_R1_MIN_LEFT > 0 && CAR_R1_MIN_LEFT <= max_left,
                       "R1 最小左转角必须大于 0 且不超过舵机限幅");
         const int left = track.valid
             ? static_cast<int>(std::lround(-CAR_ANGLE_PER_PIXEL * track.error_px))
             : steer.angle() - CAR_SERVO_CENTER;
-        steer.hold_angle(CAR_SERVO_CENTER + std::clamp(left, CAR_R1_MIN_LEFT, max_left));
+        steer.hold_angle(CAR_SERVO_CENTER + std::clamp(left, minimum_left, max_left));
         return;
     }
 
@@ -206,11 +208,11 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
     cv::Mat bird, raw_resized, bird_resized, rotated;
     draw_status(canvas, mask, status_y, 4, "IPM  FPS:--");
     if (driving)
-        std::puts("V5.2 左环循迹：等待首帧，K2 启停，未启用行人模型。");
+        std::puts("V5.3 左环循迹：等待首帧，K2 启停，未启用行人模型。");
     else if (follow)
-        std::puts("V5.2 左环联调：仅舵机，正偏差右转，负偏差左转。按 Ctrl+C 回中退出。");
+        std::puts("V5.3 左环联调：仅舵机，正偏差右转，负偏差左转。按 Ctrl+C 回中退出。");
     else if (lines)
-        std::puts("V5.2 静止预览：上方原图扫线，下方俯视线。W 为直道全宽，0 表示样本不足。");
+        std::puts("V5.3 静止预览：上方原图扫线，下方俯视线。W 为直道全宽，0 表示样本不足。");
     else
         std::puts("静止预览：上方原图，下方俯视图。按 Ctrl+C 退出。");
 
@@ -247,10 +249,10 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
                 std::printf("环岛 %s -> %s\n", previous_stage, ring.label());
             if (follow)
             {
-                // 黄点给出前瞻偏差。R1 丢点保持左舵，其他阶段沿用原丢线逻辑。
+                // 黄点给出前瞻偏差。IN 和 R1 丢点保持左舵，其他阶段沿用原丢线逻辑。
                 track.valid = path->target.valid();
                 track.error_px = track.valid ? path->target.x - ipm::axis : 0.f;
-                update_steering(steer, zebra, stripe_row, track, ring.first_bend());
+                update_steering(steer, zebra, stripe_row, track, ring.minimum_left());
                 if (driving)
                 {
                     // 首帧处理完成再开放 K2。设备故障退出后不自动重启电机。
@@ -316,7 +318,7 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
         if (elapsed >= 1.0)
         {
             fps = frames / elapsed;
-            if (lines) std::printf("V5.2 %s ", ring.label());
+            if (lines) std::printf("V5.3 %s ", ring.label());
             if (follow)
             {
                 if (driving)

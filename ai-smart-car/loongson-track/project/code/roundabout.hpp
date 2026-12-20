@@ -159,7 +159,14 @@ class Roundabout
 
 public:
     bool active() const { return stage_ != Stage::Road; }
-    bool first_bend() const { return stage_ == Stage::First; }
+
+    // 入口先保证车头转向左支路，进入第一弯后再按弯道下限跟线。
+    int minimum_left() const
+    {
+        if (stage_ == Stage::Enter) return CAR_IN_MIN_LEFT;
+        if (stage_ == Stage::First) return CAR_R1_MIN_LEFT;
+        return 0;
+    }
 
     const char* label() const
     {
