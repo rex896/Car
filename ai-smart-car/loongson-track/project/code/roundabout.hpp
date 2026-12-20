@@ -129,7 +129,50 @@ class Roundabout
         return {};
     }
 
-    void advance(const Shape& s)
+    // 环背只有一条斜右边线时，检查它能否从远处平缓地延伸到近处。
+    // 各端取三个实测点中横坐标居中的点，减小边线端点跳变的影响。
+    static int anchor(const Rows& right, int first, int step)
+    {
+        int rows[3];
+        int count = 0;
+        for (int i = 0; i < 12; ++i)
+        {
+            const int y = first + i * step;
+            if (right[y] < 0) continue;
+            rows[count++] = y;
+            if (count == 3)
+            {
+                std::sort(rows, rows + 3, [&](int a, int b) { return right[a] < right[b]; });
+                return rows[1];
+            }
+        }
+        return -1;
+    }
+
+    static bool gentle_outer(const Rows& right)
+    {
+        const int far = anchor(right, 15, 1);
+        const int near = anchor(right, 66, -1);
+        if (far < 0 || near < 0 || near - far < 36) return false;
+
+        const float slope = (right[near] - right[far]) / (near - far);
+        if (slope < -0.15f || slope > 1.2f) return false;
+        // 横向偏差在 4 像素内的点至少占 80%，并且中间不能断成两段。
+        int support = 0, total = 0, last = far;
+        for (int y = far; y <= near; ++y)
+        {
+            if (right[y] < 0) continue;
+            ++total;
+            const float expected = right[far] + slope * (y - far);
+            if (std::abs(right[y] - expected) > 4) continue;
+            if (y - last > 8) return false;
+            last = y;
+            ++support;
+        }
+        return support >= 20 && support * 5 >= total * 4;
+    }
+
+    void advance(const Shape& s, const Rows& right)
     {
         switch (stage_)
         {
@@ -150,11 +193,12 @@ class Roundabout
             confirm(s.sharp(), Stage::First);
             break;
         case Stage::First:
-            confirm(s.at_back(), Stage::Back);
+            confirm(s.at_back() || gentle_outer(right), Stage::Back);
             break;
         case Stage::Back:
             // 椭圆背面也会显得很宽，经过第二个急弯后才允许出环。
-            confirm(s.second_bend(), Stage::Return);
+            // 同一条斜长边线不能重复当作第二个急弯。
+            confirm(s.second_bend() && !gentle_outer(right), Stage::Return);
             break;
         case Stage::Return:
             confirm(s.main_road() && (s.wide >= wide_rows || s.paired < 6), Stage::Exit);
@@ -191,7 +235,7 @@ public:
             return;
         }
         const Shape shape(path);
-        advance(shape);
+        advance(shape, path.right.edge);
         if (stage_ == Stage::Road) return;
 
         if ((stage_ == Stage::Approach || stage_ == Stage::Ready || stage_ == Stage::Exit)
