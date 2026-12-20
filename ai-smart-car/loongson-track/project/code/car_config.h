@@ -64,7 +64,7 @@
 
 // ----- 电机 HIP4082：1=左 2=右；编码器符号左+ 右- -----
 #define CAR_DUTY_PERCENT          40
-#define CAR_SPEED_TARGET_DEFAULT  200 // 普通路段和斑马线共用，编码器计数 / 约 10 ms
+#define CAR_SPEED_TARGET_DEFAULT  150 // 普通路段和斑马线共用，编码器计数 / 约 10 ms
 #define CAR_SPEED_KP              0.2f
 #define CAR_SPEED_KI              0.02f
 #define CAR_DIFF_ENABLE           0       // 0 左右同目标速度、各自闭环，1 按舵角差速
