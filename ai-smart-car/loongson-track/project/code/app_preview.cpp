@@ -4,10 +4,12 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 
 #include "car_config.h"
 #include "drive.hpp"
 #include "ground_remap_data.hpp"
+#include "ipm_lines.hpp"
 #include "steer.hpp"
 #include "track.hpp"
 #include "vision.hpp"
@@ -62,14 +64,32 @@ void draw_ipm_image(const cv::Mat& image, cv::Mat& canvas, const cv::Rect& area,
                    canvas.ptr(area.y, area.x), canvas.step);
     cv::cvtColor(resized, pixels, cv::COLOR_BGR2BGR565);
 }
+
+void draw_ipm_lines(cv::Mat& raw, cv::Mat& bird, const TrackContours& edges,
+                    const ipm::Preview& path)
+{
+    bird.create(ipm::height, ipm::width, CV_8UC3);
+    bird.setTo(0);
+    const auto draw_edge = [&](const std::vector<EdgePoint>& chain, const ipm::Side& side,
+                               cv::Vec3b color)
+    {
+        for (const auto& p : chain) raw.at<cv::Vec3b>(p.y, p.x) = color;
+        for (const auto& p : side.points)
+            bird.at<cv::Vec3b>(int(p.y), int(p.x)) = color;
+    };
+    draw_edge(edges.left, path.left, {0, 0, 255});
+    draw_edge(edges.right, path.right, {255, 255, 0});
+    for (int y = 0; y < ipm::height; ++y)
+    {
+        if (path.center[y] >= 0)
+            bird.at<cv::Vec3b>(y, int(path.center[y])) = {0, 255, 0};
+    }
+    if (path.target.valid())
+        cv::circle(bird, {int(path.target.x), int(path.target.y)}, 2, {0, 255, 255}, -1);
 }
 
-int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display)
+void build_ipm_map(const cv::Size& bird_size, cv::Mat& fixed_map, cv::Mat& interpolation)
 {
-    // 队友映射表以 160×120 原图标定，左右各裁 2 列、上下各裁 17 行。
-    const cv::Size source_size(160, 120);
-    const cv::Rect crop(2, 17, 156, 86);
-    const cv::Size bird_size(ground_remap::width, ground_remap::height);
     cv::Mat coordinates(bird_size, CV_32FC2);
     for (int y = 0; y < bird_size.height; ++y)
     {
@@ -80,8 +100,23 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display)
             coordinates.at<cv::Vec2f>(y, x) = cv::Vec2f(point.x / 16.f, point.y / 16.f);
         }
     }
-    cv::Mat fixed_map, interpolation;
     cv::convertMaps(coordinates, cv::Mat(), fixed_map, interpolation, CV_16SC2);
+}
+}
+
+int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, bool lines)
+{
+    // 队友映射表以 160×120 原图标定，左右各裁 2 列、上下各裁 17 行。
+    const cv::Size source_size(160, 120);
+    const cv::Rect crop(2, 17, 156, 86);
+    const cv::Size bird_size(ground_remap::width, ground_remap::height);
+    cv::Mat fixed_map, interpolation, gray, binary, overlay;
+    std::unique_ptr<ipm::Preview> path;
+    TrackContours edges;
+    TrackRow rows[CAR_IMG_H];
+    TrackWidth widths[CAR_IMG_H] = {};
+    if (lines) path = std::make_unique<ipm::Preview>();
+    else build_ipm_map(bird_size, fixed_map, interpolation);
 
     constexpr int rotation = CAR_DISPLAY_ROTATION;
     const bool quarter_turn = rotation == 90 || rotation == 270;
@@ -101,12 +136,14 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display)
     cv::Mat mask(CAR_STATUS_HEIGHT, width, CV_8UC1);
     cv::Mat bird, raw_resized, bird_resized, rotated;
     draw_status(canvas, mask, status_y, 4, "IPM  FPS:--");
-    std::puts("静止预览：上方原图，下方俯视图。按 Ctrl+C 退出。");
+    std::puts(lines ? "V2 静止预览：上方原图扫线，下方俯视线。W 为直道全宽，0 表示样本不足。"
+                    : "静止预览：上方原图，下方俯视图。按 Ctrl+C 退出。");
 
     // 实测整轮帧率，包含采集、逆透视、缩放和刷屏。
     using Clock = std::chrono::steady_clock;
     auto start = Clock::now();
-    int frames = 0;
+    int frames = 0, display_phase = 0;
+    double fps = 0;
     while (camera.wait_image_refresh() == 0)
     {
         const cv::Mat frame = camera.get_frame_mjpg();
@@ -116,22 +153,59 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display)
                          frame.cols, frame.rows, frame.channels());
             return 1;
         }
-        cv::remap(frame(crop), bird, fixed_map, interpolation, cv::INTER_LINEAR,
-                  cv::BORDER_CONSTANT, cv::Scalar::all(0));
-        draw_ipm_image(frame, canvas, raw_area, raw_resized);
-        draw_ipm_image(bird, canvas, bird_area, bird_resized);
-        show_to_ips(display, canvas, rotated, rotation);
+        if (lines)
+        {
+            // 原图逐帧爬边，关闭学宽。仅使用边线点链计算 V2 的中线与误差。
+            vision_make_binary(frame, gray, binary, CAR_IMG_W, CAR_IMG_H);
+            find_track(gray.ptr<std::uint8_t>(), binary.ptr<std::uint8_t>(),
+                       CAR_IMG_W, CAR_IMG_H, rows, widths, nullptr, false, &edges);
+            path->update(edges);
+        }
+
+        if (!lines || display_phase == 0)
+        {
+            if (lines)
+            {
+                frame.copyTo(overlay);
+                draw_ipm_lines(overlay, bird, edges, *path);
+                char error[16] = "--";
+                if (path->target.valid())
+                    std::snprintf(error, sizeof(error), "%+.1f", path->target.x - ipm::axis);
+                char label[40];
+                std::snprintf(label, sizeof(label), "FPS:%.1f E:%s", fps, error);
+                canvas.rowRange(status_y, status_y + CAR_STATUS_HEIGHT).setTo(RGB565_BLACK);
+                draw_status(canvas, mask, status_y, 4, label);
+                display_phase = ipm::display_every;
+            }
+            else
+            {
+                cv::remap(frame(crop), bird, fixed_map, interpolation, cv::INTER_LINEAR,
+                          cv::BORDER_CONSTANT, cv::Scalar::all(0));
+            }
+            draw_ipm_image(lines ? overlay : frame, canvas, raw_area, raw_resized);
+            draw_ipm_image(bird, canvas, bird_area, bird_resized);
+            show_to_ips(display, canvas, rotated, rotation);
+        }
+        if (lines) --display_phase;
 
         ++frames;
         const auto now = Clock::now();
         const double elapsed = std::chrono::duration<double>(now - start).count();
         if (elapsed >= 1.0)
         {
-            char status[32];
-            std::snprintf(status, sizeof(status), "IPM  FPS:%.1f", frames / elapsed);
-            canvas.rowRange(status_y, status_y + CAR_STATUS_HEIGHT).setTo(RGB565_BLACK);
-            draw_status(canvas, mask, status_y, 4, status);
-            std::puts(status);
+            fps = frames / elapsed;
+            if (lines)
+            {
+                std::printf("V2 FPS:%.1f W:%.1f px\n", fps, path->measured_width);
+            }
+            else
+            {
+                char status[32];
+                std::snprintf(status, sizeof(status), "IPM  FPS:%.1f", fps);
+                canvas.rowRange(status_y, status_y + CAR_STATUS_HEIGHT).setTo(RGB565_BLACK);
+                draw_status(canvas, mask, status_y, 4, status);
+                std::puts(status);
+            }
             frames = 0;
             start = now;
         }

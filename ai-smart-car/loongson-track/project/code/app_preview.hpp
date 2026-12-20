@@ -11,5 +11,5 @@
  */
 int app_run_track_preview(zf_device_uvc& camera, zf_device_ips200& display);
 
-// 静止预览：上方显示原图，下方显示同帧俯视图。
-int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display);
+// 静止预览：上方显示原图，下方显示同帧俯视图，lines 模式只投影边线。
+int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, bool lines);

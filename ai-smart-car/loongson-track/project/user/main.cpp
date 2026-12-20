@@ -32,9 +32,10 @@ int main(int argc, char** argv)
     }
 
     // 静止标定直接进入显示循环，跳过舵机、电机和行人模型初始化。
-    if (argc > 1 && std::strcmp(argv[1], "--ipm-preview") == 0)
+    const bool lines = argc > 1 && std::strcmp(argv[1], "--ipm-lines") == 0;
+    if (lines || (argc > 1 && std::strcmp(argv[1], "--ipm-preview") == 0))
     {
-        return app_run_ipm_preview(uvc_dev, ips200);
+        return app_run_ipm_preview(uvc_dev, ips200, lines);
     }
 
 #if RUN_TRACK_PREVIEW
