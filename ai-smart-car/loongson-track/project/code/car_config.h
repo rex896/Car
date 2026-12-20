@@ -57,6 +57,11 @@
 #define CAR_R1_MIN_LEFT           13      // 整圈 R1 左打满（88 + 13 = 101），进入 OUT 后恢复跟线
 // 中线偏右（error>0）→ 舵机角度减小（右转）
 
+// ----- IMU963RA 辅助左环，角度从切入 IN 的车头方向开始累计 -----
+#define CAR_IMU_ENABLE            1      // 0 使用 V6.1 纯视觉出环，1 启动静止校零
+#define CAR_EXIT_SEARCH_DEG       320    // 达到此左转角后，允许右直边确认出口
+#define CAR_EXIT_ALIGN_DEG        350    // 视觉漏判时提前解除满舵，补偿车头转动惯性
+
 // ----- 电机 HIP4082：1=左 2=右；编码器符号左+ 右- -----
 #define CAR_DUTY_PERCENT          40
 #define CAR_SPEED_TARGET_DEFAULT  200 // 普通路段和斑马线共用，编码器计数 / 约 10 ms

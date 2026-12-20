@@ -1,11 +1,12 @@
 #pragma once
 
 #include "ipm_lines.hpp"
+#include <optional>
 
 namespace ipm
 {
 // Crosswalk 左环：顺向驶过第一个开口，沿岛内沿左转；绕回交汇处靠右边出环。
-// 所有判据使用俯视图坐标，行号越小越远。只读实测边线，不用辅助线判状态。
+// 视觉判据只读俯视图实测边线，行号越小越远。IMU 从 IN 起累计左转角（度）。
 class Roundabout
 {
     static constexpr int confirm_frames = 3; // 连续帧确认，防止单帧丢边切换
@@ -18,6 +19,12 @@ class Roundabout
     enum class Stage { Road, Approach, Ready, Enter, Ring, Exit };
     Stage stage_ = Stage::Road;
     int streak_ = 0;
+    static_assert(0 < CAR_EXIT_SEARCH_DEG && CAR_EXIT_SEARCH_DEG < CAR_EXIT_ALIGN_DEG &&
+                  CAR_EXIT_ALIGN_DEG <= 360, "出环角度应满足 0 < 搜索角 < 对正角 ≤ 360");
+    std::optional<double> entry_yaw_;
+    std::optional<double> turn_;
+    bool align_ = false;
+    bool passed_opening_ = false;
 
     struct Shape
     {
@@ -87,10 +94,10 @@ class Roundabout
         bool sharp() const { return bend >= 4 && paired < 6; }
     };
 
-    void confirm(bool seen, Stage next)
+    void confirm(bool seen, Stage next, int required = confirm_frames)
     {
         streak_ = seen ? streak_ + 1 : 0;
-        if (streak_ >= confirm_frames)
+        if (streak_ >= required)
         {
             stage_ = next;
             streak_ = 0;
@@ -139,11 +146,34 @@ class Roundabout
             confirm(s.sharp(), Stage::Ring);
             break;
         case Stage::Ring:
-            confirm(s.exit_visible(right), Stage::Exit);
+            if (!turn_)
+            {
+                confirm(s.exit_visible(right), Stage::Exit);
+                break;
+            }
+            // 转角先排除环背误判。接近出口后用右直边和路宽判断，省去最远端的逐点匹配。
+            if (*turn_ >= CAR_EXIT_ALIGN_DEG)
+            {
+                stage_ = Stage::Exit;
+                streak_ = 0;
+            }
+            else
+            {
+                const bool opening = s.main_road() && (s.wide >= wide_rows || s.paired < 6);
+                confirm(*turn_ >= CAR_EXIT_SEARCH_DEG && opening, Stage::Exit);
+            }
             break;
         case Stage::Exit:
-            confirm(s.paired >= 12 && !s.opening(), Stage::Road);
+        {
+            // 转角先到时，开口可能还在远处。等看到再通过，避免把同一路口识别两次。
+            if (s.opening() || s.paired < 6) passed_opening_ = true;
+            const bool clear = s.paired >= 12 && !s.opening();
+            // 若开口整段漏检，车头已对正且双边稳定约十余帧也可交还普通循迹。
+            const bool unseen = turn_ && !passed_opening_;
+            const bool aligned = !unseen || (*turn_ >= 355 && s.main_road());
+            confirm(clear && aligned, Stage::Road, unseen ? 4 * confirm_frames : confirm_frames);
             break;
+        }
         }
     }
 
@@ -164,17 +194,55 @@ public:
         return labels[static_cast<int>(stage_)];
     }
 
-    void update(Preview& path, bool zebra)
+    std::optional<double> turn_degrees() const { return turn_; }
+
+    // 视觉暂时找不到出环直边时，以进环朝向为目标做小幅纠偏。
+    std::optional<int> alignment_angle() const
     {
-        if (zebra)
+        if (!align_ || !turn_) return std::nullopt;
+        const int correction = static_cast<int>(std::lround((360.0 - *turn_) * 0.25));
+        return CAR_SERVO_CENTER + std::clamp(correction, -4, 4);
+    }
+
+    void update(Preview& path, bool zebra, std::optional<double> yaw = std::nullopt)
+    {
+        if (yaw && !std::isfinite(*yaw)) yaw.reset();
+        if (entry_yaw_)
+        {
+            // 缺样后本圈放弃积分。反向累计过大说明安装方向或转向异常。
+            if (!yaw || *yaw - *entry_yaw_ < -20)
+            {
+                entry_yaw_.reset();
+                turn_.reset();
+                streak_ = 0;
+            }
+            else turn_ = *yaw - *entry_yaw_;
+        }
+        align_ = false;
+        const bool release = stage_ == Stage::Ring && turn_ && *turn_ >= CAR_EXIT_ALIGN_DEG;
+        if (zebra && !release)
         {
             // 本图斑马线均在环外。条纹期间暂停确认，避免行人和黑条触发入口。
             streak_ = 0;
             return;
         }
         const Shape shape(path);
+        const Stage previous = stage_;
         advance(shape, path.right.edge);
-        if (stage_ == Stage::Road) return;
+        if (previous == Stage::Ready && stage_ == Stage::Enter && yaw)
+        {
+            entry_yaw_ = yaw;
+            turn_ = 0;
+        }
+        if (stage_ == Stage::Road)
+        {
+            entry_yaw_.reset();
+            turn_.reset();
+            return;
+        }
+        if (previous == Stage::Ring && stage_ == Stage::Exit)
+            passed_opening_ = shape.opening() || shape.paired < 6;
+        align_ = stage_ == Stage::Exit && turn_ && !shape.main_road() && !zebra;
 
         if ((stage_ == Stage::Approach || stage_ == Stage::Ready || stage_ == Stage::Exit)
             && shape.main_road())

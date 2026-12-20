@@ -13,6 +13,7 @@
 #include "drive.hpp"
 #include "ground_remap_data.hpp"
 #include "roundabout.hpp"
+#include "ring_yaw.hpp"
 #include "steer.hpp"
 #include "track.hpp"
 #include "vision.hpp"
@@ -151,6 +152,7 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
 {
     const bool lines = mode != IpmMode::Image;
     ipm::Roundabout ring;
+    RingYaw imu;
     const bool driving = mode == IpmMode::Drive;
     const bool follow = driving || mode == IpmMode::Follow;
     Steer steer;
@@ -208,17 +210,26 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
     cv::Mat canvas = cv::Mat::zeros(height, width, CV_16UC1);
     cv::Mat mask(CAR_STATUS_HEIGHT, width, CV_8UC1);
     cv::Mat bird, raw_resized, bird_resized, rotated;
+    if (lines && CAR_IMU_ENABLE)
+    {
+        std::puts("IMU963RA 校零中，请保持车身静止 2 秒。");
+        draw_status(canvas, mask, status_y, 4, "IMU: STILL 2s");
+        show_to_ips(display, canvas, rotated, rotation);
+        if (!imu.start()) std::fputs("IMU 不可用，使用 V6.1 视觉出环。\n", stderr);
+        if (driving && drive_exit.load()) return 0;
+        canvas.setTo(RGB565_BLACK);
+    }
     draw_status(canvas, mask, status_y, 4, "IPM  FPS:--");
     if (driving)
     {
         if (CAR_PERSON_ENABLE) pedestrian = std::make_unique<Pedestrian>();
-        std::printf("V6.1 俯视循迹，K2 启停，行人识别%s，普通路段和斑马线目标 %d。\n",
+        std::printf("V7 俯视循迹，K2 启停，行人识别%s，普通路段和斑马线目标 %d。\n",
                     pedestrian ? "开启" : "关闭", CAR_SPEED_TARGET_DEFAULT);
     }
     else if (follow)
-        std::puts("V6.1 左环联调：仅舵机，正偏差右转，负偏差左转。按 Ctrl+C 回中退出。");
+        std::puts("V7 左环联调：仅舵机，正偏差右转，负偏差左转。按 Ctrl+C 回中退出。");
     else if (lines)
-        std::puts("V6.1 静止预览：上方原图扫线，下方俯视线。W 为直道全宽，0 表示样本不足。");
+        std::puts("V7 静止预览：上方原图扫线，下方俯视线。W 为直道全宽，0 表示样本不足。");
     else
         std::puts("静止预览：上方原图，下方俯视图。按 Ctrl+C 退出。");
 
@@ -239,6 +250,7 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
         }
         // 提交未画线的原图，等人时继续推理，只有新的无人结果才能恢复行驶。
         if (pedestrian) pedestrian->submit(frame);
+        const auto yaw = imu.degrees();
         if (lines)
         {
             // 原图逐帧爬边，关闭学宽。仅使用边线点链计算 V2 的中线与误差。
@@ -252,15 +264,30 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
             path->update(edges);
             // 三种模式共用相同选线逻辑，先补中线再把黄点传给舵机。
             const char* previous_stage = ring.label();
-            ring.update(*path, stripe_row >= 0 || zebra.holding());
+            const bool had_angle = ring.turn_degrees().has_value();
+            ring.update(*path, stripe_row >= 0 || zebra.holding(), yaw);
+            if (had_angle && ring.active() && !ring.turn_degrees())
+                std::puts("本圈转角无效，改用 V6.1 视觉出环。");
             if (std::strcmp(previous_stage, ring.label()) != 0)
-                std::printf("环岛 %s -> %s\n", previous_stage, ring.label());
+            {
+                std::printf("环岛 %s -> %s", previous_stage, ring.label());
+                if (const auto angle = ring.turn_degrees())
+                {
+                    std::printf(" A:%.1f", *angle);
+                    if (std::strcmp(ring.label(), "OUT") == 0)
+                        std::printf(" %s", *angle >= CAR_EXIT_ALIGN_DEG ? "转角到位" : "视觉确认");
+                }
+                std::puts("");
+            }
             if (follow)
             {
                 // 黄点给出前瞻偏差。IN 和 R1 丢点保持左舵，其他阶段沿用原丢线逻辑。
                 track.valid = path->target.valid();
                 track.error_px = track.valid ? path->target.x - ipm::axis : 0.f;
-                update_steering(steer, zebra, stripe_row, track, ring.minimum_left());
+                if (const auto angle = ring.alignment_angle())
+                    steer.hold_angle(*angle);
+                else
+                    update_steering(steer, zebra, stripe_row, track, ring.minimum_left());
                 if (driving)
                 {
                     // 首帧处理完成再开放 K2。设备故障退出后不自动重启电机。
@@ -292,6 +319,17 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
                     if (p < 0) std::snprintf(label, sizeof(label), "WAIT P:--");
                     else std::snprintf(label, sizeof(label), "WAIT P:%.2f S:%d", p, steer.angle());
                 }
+                else if (const auto angle = ring.turn_degrees())
+                {
+                    const char* state = driving ? (drive.moving() ? "RUN" : "STP") : "TEST";
+                    if (follow)
+                        std::snprintf(label, sizeof(label), "%s %s A:%.0f S:%d",
+                                      state, ring.label(), *angle, steer.angle());
+                    else
+                        std::snprintf(label, sizeof(label), "%s A:%.0f E:%s", ring.label(), *angle, error);
+                }
+                else if (mode == IpmMode::Lines && yaw && !ring.active())
+                    std::snprintf(label, sizeof(label), "Yaw:%.1f E:%s", *yaw, error);
                 else if (ring.active() && !zebra.holding())
                 {
                     if (driving)
@@ -332,7 +370,13 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
         if (elapsed >= 1.0)
         {
             fps = frames / elapsed;
-            if (lines) std::printf("V6.1 %s ", ring.label());
+            if (lines)
+            {
+                std::printf("V7 %s ", ring.label());
+                if (const auto angle = ring.turn_degrees()) std::printf("A:%.1f ", *angle);
+                else if (yaw) std::printf("Yaw:%.1f ", *yaw);
+                else std::printf("IMU:OFF ");
+            }
             if (follow)
             {
                 if (driving)
