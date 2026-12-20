@@ -9,6 +9,7 @@ namespace ipm
 // 视觉判据只读俯视图实测边线，行号越小越远。IMU 从 IN 起累计左转角（度）。
 class Roundabout
 {
+    static constexpr int entry_row = 44;    // IN 从图底搜到第 44 行，独立于普通循迹前瞻
     static constexpr int confirm_frames = 3; // 连续帧确认，防止单帧丢边切换
     static constexpr int extra_width = 7;    // 开口比直道多出的宽度（像素）
     static constexpr int straight_rows = 24; // 拟合右直边所需的支持行数
@@ -109,7 +110,7 @@ class Roundabout
     {
         float sum = 0;
         int count = 0, last = -1, first = -1;
-        for (int y = height - 1; y >= target_row; --y)
+        for (int y = height - 1; y >= entry_row; --y)
         {
             if (center[y] < 0) continue;
             if (last >= 0 && (last - y > 2 || std::abs(center[last] - center[y]) > 4))
@@ -253,7 +254,7 @@ public:
         }
         else if (stage_ == Stage::Enter)
         {
-            const Point inner = select_target(path.left.offset);
+            const Point inner = select_target<entry_row>(path.left.offset);
             if (inner.valid() && inner.x < axis)
                 path.center = path.left.offset;
             else if (shape.main_road() && shape.paired < 6)
@@ -273,7 +274,8 @@ public:
         if (stage_ == Stage::Enter)
         {
             path.target = entry_target(path.center);
-            if (path.target.valid()) return;
+            if (!path.target.valid()) path.target = select_target<entry_row>(path.center);
+            return;
         }
         path.target = select_target(path.center);
     }
