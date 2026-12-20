@@ -223,13 +223,13 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
     if (driving)
     {
         if (CAR_PERSON_ENABLE) pedestrian = std::make_unique<Pedestrian>();
-        std::printf("V7 俯视循迹，K2 启停，行人识别%s，普通路段和斑马线目标 %d。\n",
+        std::printf("V7.1 俯视循迹，K2 启停，行人识别%s，普通路段和斑马线目标 %d。\n",
                     pedestrian ? "开启" : "关闭", CAR_SPEED_TARGET_DEFAULT);
     }
     else if (follow)
-        std::puts("V7 左环联调：仅舵机，正偏差右转，负偏差左转。按 Ctrl+C 回中退出。");
+        std::puts("V7.1 左环联调：仅舵机，正偏差右转，负偏差左转。按 Ctrl+C 回中退出。");
     else if (lines)
-        std::puts("V7 静止预览：上方原图扫线，下方俯视线。W 为直道全宽，0 表示样本不足。");
+        std::puts("V7.1 静止预览：上方原图扫线，下方俯视线。W 为直道全宽，0 表示样本不足。");
     else
         std::puts("静止预览：上方原图，下方俯视图。按 Ctrl+C 退出。");
 
@@ -372,7 +372,7 @@ int app_run_ipm_preview(zf_device_uvc& camera, zf_device_ips200& display, IpmMod
             fps = frames / elapsed;
             if (lines)
             {
-                std::printf("V7 %s ", ring.label());
+                std::printf("V7.1 %s ", ring.label());
                 if (const auto angle = ring.turn_degrees()) std::printf("A:%.1f ", *angle);
                 else if (yaw) std::printf("Yaw:%.1f ", *yaw);
                 else std::printf("IMU:OFF ");
